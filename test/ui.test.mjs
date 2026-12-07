@@ -51,7 +51,7 @@ test('pending Forge messages without a job receipt retry reconciliation after re
 
 test('an in-flight Forge reconcile cannot recreate polling after teardown',async()=>{const root=new FakeNode('div'),pending={id:'c',title:'House Goblin',roleId:'house-goblin',connectionId:'local',model:'stheno',messages:[{id:'i',type:'forge_image',role:'assistant',roleId:'house-goblin',roleName:'House Goblin',prompt:'Stage',status:'pending',jobId:'job-1',createdAt:'2026-10-21T12:00:00Z'}]};let resolveReconcile;const reconcileResult=new Promise(resolve=>{resolveReconcile=resolve});const realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout,timers=new Set();globalThis.setTimeout=fn=>{const handle={fn};timers.add(handle);return handle};globalThis.clearTimeout=handle=>timers.delete(handle);try{const cleanup=mountControl({root,api:async path=>path==='/bootstrap'?{...bootstrap,conversations:[pending]}:reconcileResult});await settle();assert.equal(timers.size,1);cleanup();assert.equal(timers.size,0);resolveReconcile({conversation:pending});await settle();assert.equal(timers.size,0);assert.equal(root.children.length,0);}finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;}});
 
-test('role messages render safe Markdown while operator messages remain plain text',async()=>{const root=new FakeNode('div');mountControl({root,api:async()=>({...bootstrap,conversations:[{id:'markdown',title:'House Goblin',roleId:'house-goblin',connectionId:'local',model:'stheno',messages:[{id:'u',role:'user',content:'*operator action*\n\nSecond operator paragraph',createdAt:'2026-10-21T12:00:00Z'},{id:'a',role:'assistant',content:'*leans into the light*\n\nWelcome to **Theater**.\nNext line\n\n<script>alert("nope")</script>\n\n<span onclick="evil()">Safe words</span>',createdAt:'2026-10-21T12:00:01Z'}]}]})});await settle();const nodes=descendants(root),roleMessage=nodes.find(x=>x.className==='theater-message role'),operatorMessage=nodes.find(x=>x.className==='theater-message operator'),roleBubble=roleMessage.children.flatMap(descendants).find(x=>x.className==='theater-bubble'),operatorBubble=operatorMessage.children.flatMap(descendants).find(x=>x.className==='theater-bubble');const emphasis=descendants(roleBubble).find(x=>x.tagName==='EM'),strong=descendants(roleBubble).find(x=>x.tagName==='STRONG'),paragraphs=descendants(roleBubble).filter(x=>x.tagName==='P');assert.equal(emphasis.textContent,'leans into the light');assert.equal(strong.textContent,'Theater');assert.equal(paragraphs.length,3);assert.ok(descendants(roleBubble).some(x=>x.tagName==='BR'));assert.equal(descendants(roleBubble).some(x=>['SCRIPT','SPAN'].includes(x.tagName)),false);assert.doesNotMatch(roleBubble.textContent,/alert|nope|onclick|evil/);assert.match(roleBubble.textContent,/Safe words/);assert.equal(descendants(operatorBubble).some(x=>['EM','P'].includes(x.tagName)),false);assert.equal(operatorBubble.textContent,'*operator action*\n\nSecond operator paragraph');});
+test('ordinary role and operator messages render safe Markdown',async()=>{const root=new FakeNode('div');mountControl({root,api:async()=>({...bootstrap,conversations:[{id:'markdown',title:'House Goblin',roleId:'house-goblin',connectionId:'local',model:'stheno',messages:[{id:'u',role:'user',content:'*operator action*\n\nSecond operator paragraph',createdAt:'2026-10-21T12:00:00Z'},{id:'a',role:'assistant',content:'*leans into the light*\n\nWelcome to **Theater**.\nNext line\n\n<script>alert("nope")</script>\n\n<span onclick="evil()">Safe words</span>',createdAt:'2026-10-21T12:00:01Z'}]}]})});await settle();const nodes=descendants(root),roleMessage=nodes.find(x=>x.className==='theater-message role'),operatorMessage=nodes.find(x=>x.className==='theater-message operator'),roleBubble=roleMessage.children.flatMap(descendants).find(x=>x.className==='theater-bubble'),operatorBubble=operatorMessage.children.flatMap(descendants).find(x=>x.className==='theater-bubble');const emphasis=descendants(roleBubble).find(x=>x.tagName==='EM'),strong=descendants(roleBubble).find(x=>x.tagName==='STRONG'),paragraphs=descendants(roleBubble).filter(x=>x.tagName==='P');assert.equal(emphasis.textContent,'leans into the light');assert.equal(strong.textContent,'Theater');assert.equal(paragraphs.length,3);assert.ok(descendants(roleBubble).some(x=>x.tagName==='BR'));assert.equal(descendants(roleBubble).some(x=>['SCRIPT','SPAN'].includes(x.tagName)),false);assert.doesNotMatch(roleBubble.textContent,/alert|nope|onclick|evil/);assert.match(roleBubble.textContent,/Safe words/);assert.equal(descendants(operatorBubble).find(x=>x.tagName==='EM').textContent,'operator action');assert.equal(descendants(operatorBubble).filter(x=>x.tagName==='P').length,2);});
 
 
 test('operator profile Settings is separate from roles and persists Theater-only context',async()=>{const primaryRoot=new FakeNode('div'),overflowRoot=new FakeNode('div'),calls=[];mountSettings({section:'profile',primary:{replace:nodes=>primaryRoot.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},overflow:{replace:nodes=>overflowRoot.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},api:async(path,init)=>{if(path.endsWith('/reference-image'))return{ok:true,...(path.startsWith('/roles/')?{roleId:path.split('/')[2]}:{}),referenceImage:null};calls.push({path,init});if(path==='/bootstrap')return bootstrap;return{ok:true,operatorProfile:{name:'Pixie',profile:'Magenta menace.'}};}});await settle();assert.equal(calls[0].path,'/bootstrap');assert.match(primaryRoot.textContent,/Theater operator profile/);assert.match(primaryRoot.textContent,/separate from your normal Burrow identity/i);assert.equal(overflowRoot.children.length,0);const name=descendants(primaryRoot).find(x=>x.attributes.get('name')==='name'),profile=descendants(primaryRoot).find(x=>x.attributes.get('name')==='profile');assert.equal(name.value,'Rob');assert.match(profile.value,/goblin theater/);name.value='Pixie';profile.value='Magenta menace.';descendants(primaryRoot).find(x=>x.tagName==='FORM').onsubmit({preventDefault(){}});await settle();assert.equal(calls[1].path,'/operator-profile');assert.equal(calls[1].init.method,'PUT');assert.deepEqual(JSON.parse(calls[1].init.body),{name:'Pixie',profile:'Magenta menace.',avatar:''});assert.match(primaryRoot.textContent,/profile saved/);});
@@ -227,3 +227,161 @@ for (const section of ['profile', 'roles']) {
     cleanup();
   });
 }
+
+// Browser lifecycle and timer fixture, scoped so older tests keep their real timers.
+function catchUpFixture(){
+ const oldWindow=globalThis.window,oldSet=globalThis.setTimeout,oldClear=globalThis.clearTimeout;
+ const events=new Map(),docEvents=new Map(),timers=new Set();
+ globalThis.window={addEventListener:(k,v)=>events.set(k,v),removeEventListener:(k,v)=>{if(events.get(k)===v)events.delete(k)}};
+ document.addEventListener=(k,v)=>docEvents.set(k,v);document.removeEventListener=(k,v)=>{if(docEvents.get(k)===v)docEvents.delete(k)};document.visibilityState='visible';
+ globalThis.setTimeout=(fn,ms)=>{const handle={fn,ms};timers.add(handle);return handle};globalThis.clearTimeout=h=>timers.delete(h);
+ return {events,docEvents,timers,fire:k=>events.get(k)?.(),visibility:value=>{document.visibilityState=value;docEvents.get('visibilitychange')?.()},tick:async ms=>{const h=[...timers].find(x=>x.ms===ms);assert.ok(h,`timer ${ms}`);timers.delete(h);h.fn();await settle()},restore(){globalThis.setTimeout=oldSet;globalThis.clearTimeout=oldClear;if(oldWindow===undefined)delete globalThis.window;else globalThis.window=oldWindow;delete document.addEventListener;delete document.removeEventListener;delete document.visibilityState;}};
+}
+const scene=(id='c',messages=[])=>({id,title:id,roleId:'house-goblin',connectionId:'local',model:'stheno',messages});
+const field=(root,label)=>descendants(root).find(n=>n.attributes.get('aria-label')===label);
+
+test('idle stale tab catches up on focus, visibility, reconnect and visible interval without resetting draft or reading position',async()=>{
+ const f=catchUpFixture();let cleanup;
+ try{
+ const root=new FakeNode('div');let snapshot={...bootstrap,conversations:[scene('a'),scene('b',[{role:'assistant',content:'Earlier'}])]};let calls=0;
+ cleanup=mountControl({root,api:async()=>{calls++;return structuredClone(snapshot)}});await settle();
+ const selector=field(root,'Conversation');selector.value='b';selector.onchange();
+ field(root,'Collapse roles').onclick();const input=field(root,'Message');input.value='Keep this draft';input.oninput();input.focus();input.setSelectionRange(2,8);input.selectionDirection='backward';
+ let area=root.querySelector('.theater-messages');area.scrollHeight=2500;area.clientHeight=500;area.scrollTop=650;area.onscroll();
+ snapshot={...snapshot,conversations:[scene('new'),scene('a'),scene('b',[{role:'assistant',content:'Earlier'},{role:'user',content:'*From another tab*'}])]};
+ f.fire('focus');f.fire('online');await settle();assert.equal(calls,2);assert.match(root.textContent,/From another tab/);
+ assert.equal(field(root,'Message'),input);assert.equal(input.value,'Keep this draft');assert.equal(input.selectionStart,2);assert.equal(input.selectionEnd,8);assert.equal(input.selectionDirection,'backward');assert.equal(document.activeElement,input);assert.equal(root.querySelector('.theater-messages').scrollTop,650);
+ assert.equal(field(root,'Conversation').children.find(n=>n.selected).attributes.get('value'),'b');assert.match(root.querySelector('.theater-shell').className,/rail-collapsed/);
+ const unchanged=root.querySelector('.theater-messages');f.fire('online');await settle();assert.equal(root.querySelector('.theater-messages'),unchanged);
+ f.visibility('hidden');assert.equal([...f.timers].some(t=>t.ms===10000),false);f.fire('focus');assert.equal(calls,3);
+ f.visibility('visible');await settle();assert.equal(calls,4);await f.tick(10000);assert.equal(calls,5);
+ cleanup();assert.equal(f.events.size,0);assert.equal(f.docEvents.size,0);assert.equal(f.timers.size,0);
+ }finally{cleanup?.();f.restore()}
+});
+
+test('catch-up discovers pending work and serializes snapshot reads with reconciliation',async()=>{
+ const f=catchUpFixture();let cleanup;
+ try{const root=new FakeNode('div');let reads=0,resolveReconcile,completed=false;const calls=[];
+ cleanup=mountControl({root,api:async path=>{calls.push(path);if(path==='/bootstrap')return {...bootstrap,conversations:[scene('c',++reads===1?[]:completed?[{role:'assistant',content:'Completed'}]:[{type:'text_generation',role:'assistant',status:'pending'}])]};return new Promise(resolve=>{resolveReconcile=resolve})}});await settle();f.fire('focus');await settle();assert.match(root.textContent,/Writing/);await f.tick(1800);f.fire('online');assert.equal(calls.filter(p=>p==='/bootstrap').length,2);
+ completed=true;resolveReconcile({conversation:scene('c',[{role:'assistant',content:'Completed'}])});await settle();assert.match(root.textContent,/Completed/);cleanup();
+ }finally{cleanup?.();f.restore()}
+});
+
+test('stale snapshot cannot overwrite a newer local mutation and catch-up defers while busy',async()=>{
+ const f=catchUpFixture();let cleanup;
+ try{const root=new FakeNode('div');let reads=0,resolveSnapshot,resolveTurn;const original=scene();
+ cleanup=mountControl({root,api:async path=>{if(path==='/bootstrap'){if(++reads===1)return {...bootstrap,conversations:[original]};return new Promise(resolve=>{resolveSnapshot=resolve})}return new Promise(resolve=>{resolveTurn=resolve})}});await settle();f.fire('focus');
+ const input=field(root,'Message');input.value='Local';input.oninput();field(root,'Send message').onclick();f.fire('online');assert.equal(reads,2);
+ resolveSnapshot({...bootstrap,conversations:[original]});await settle();assert.match(root.textContent,/Local/);
+ resolveTurn({conversation:scene('c',[{role:'user',content:'Local'},{role:'assistant',content:'Newer'}])});await settle();assert.match(root.textContent,/Newer/);assert.equal(reads,3);
+ cleanup();resolveSnapshot({...bootstrap,conversations:[original]});await settle();assert.equal(root.children.length,0);assert.equal(f.timers.size,0);
+ }finally{cleanup?.();f.restore()}
+});
+
+test('catch-up defers during IME and keeps a remotely deleted session draft out of other sessions',async()=>{
+ const f=catchUpFixture();let cleanup;
+ try{const root=new FakeNode('div');let snapshot={...bootstrap,conversations:[scene()]},reads=0;
+ cleanup=mountControl({root,api:async()=>{reads++;return structuredClone(snapshot)}});await settle();const input=field(root,'Message');input.value='Draft';input.oninput();input.listeners.get('compositionstart')();snapshot={...snapshot,conversations:[scene('c',[{role:'assistant',content:'Remote'}])]};f.fire('focus');await settle();assert.equal(reads,1);input.listeners.get('compositionend')();await settle();assert.match(root.textContent,/Remote/);assert.equal(field(root,'Message'),input);
+ snapshot={...snapshot,conversations:[scene('other')]};f.fire('online');await settle();assert.equal(field(root,'Message').value,'Draft');assert.match(root.textContent,/Remote/);
+ input.value='';input.oninput();await f.tick(10000);assert.doesNotMatch(root.textContent,/Remote/);assert.equal(field(root,'Message').value,'');cleanup();
+ }finally{cleanup?.();f.restore()}
+});
+
+test('stale reconcile response cannot overwrite a locally submitted turn',async()=>{
+ const root=new FakeNode('div');let resolveReconcile;const pending=scene('c',[{type:'forge_image',role:'assistant',status:'pending'}]);
+ const cleanup=mountControl({root,api:async path=>path==='/bootstrap'?{...bootstrap,conversations:[pending]}:path.endsWith('/reconcile')?new Promise(resolve=>{resolveReconcile=resolve}):{conversation:scene('c',[{role:'user',content:'New turn'},{role:'assistant',content:'Current reply'}])}});await settle();
+ const input=field(root,'Message');input.value='New turn';input.oninput();field(root,'Send message').onclick();await settle();resolveReconcile({conversation:pending});await settle();assert.match(root.textContent,/Current reply/);assert.doesNotMatch(root.textContent,/Creating image/);cleanup();
+});
+
+test('operator Markdown uses the same HTML and unsafe-link protections as role text',async()=>{
+ const root=new FakeNode('div');const cleanup=mountControl({root,api:async()=>({...bootstrap,conversations:[scene('c',[{role:'user',content:'*action*\n\n<script>evil()</script>\n\n<span onclick="evil()">Safe</span> [bad](javascript:evil) ![description](https://example.invalid/tracker.png)\n\n```html\n<b>literal</b>\n```'}])]})});await settle();const message=descendants(root).find(n=>n.className==='theater-message operator');
+ assert.equal(descendants(message).some(n=>['SCRIPT','SPAN','IMG'].includes(n.tagName)&&n.attributes.has('onclick')),false);assert.equal(descendants(message).some(n=>n.tagName==='A'),false);assert.equal(descendants(message).some(n=>n.tagName==='IMG'),false);assert.doesNotMatch(message.textContent,/evil\(\)|javascript/);assert.match(message.textContent,/description/);assert.equal(descendants(message).find(n=>n.tagName==='CODE').textContent,'<b>literal</b>');cleanup();
+});
+
+test('catch-up retains a deliberately selected secondary role and its conversation',async()=>{
+ const f=catchUpFixture();let cleanup;
+ try{const root=new FakeNode('div');let snapshot={...bootstrap,roles:[...bootstrap.roles,{id:'second',name:'Second'}],conversations:[scene('a'),{...scene('b'),roleId:'second'}]};cleanup=mountControl({root,api:async()=>structuredClone(snapshot)});await settle();descendants(root).find(n=>n.className==='theater-role'&&n.textContent.startsWith('SSecond')).onclick();snapshot.conversations.unshift(scene('new'));f.fire('focus');await settle();assert.match(descendants(root).find(n=>n.className==='theater-role active').textContent,/Second/);assert.equal(field(root,'Conversation').children.find(n=>n.selected).attributes.get('value'),'b');cleanup();}finally{cleanup?.();f.restore()}
+});
+
+test('empty stale view discovers its selected role first remote session without switching to another role',async()=>{
+ const f=catchUpFixture();let cleanup;
+ try{const root=new FakeNode('div');let snapshot={...bootstrap,conversations:[]};cleanup=mountControl({root,api:async()=>structuredClone(snapshot)});await settle();snapshot={...snapshot,conversations:[{...scene('other'),roleId:'not-selected'}]};f.fire('focus');await settle();assert.equal(field(root,'Message'),undefined);snapshot={...snapshot,conversations:[...snapshot.conversations,scene('first',[{role:'user',content:'Remote first message'}])]};f.fire('online');await settle();assert.match(root.textContent,/Remote first message/);assert.ok(field(root,'Message'));cleanup();}finally{cleanup?.();f.restore()}
+});
+
+test('opening older completed illustrations reconciles Gallery once without blocking composer or reloading Theater',async()=>{
+ for(const support of [false,true]){
+ const root=new FakeNode('div'),calls=[];
+ const image={id:'image',type:'forge_image',role:'assistant',status:'completed',jobId:'original',previewUrl:'/saved.png'};
+ const cleanup=mountControl({root,api:async path=>{calls.push(path);return path==='/bootstrap'?{...bootstrap,forgeImages:{available:true,galleryPublishing:support},conversations:[scene('c',[image])]}:{conversation:scene('c',[{...image,galleryPublished:true}])}}});
+ await settle();await settle();
+ assert.deepEqual(calls,support?['/bootstrap','/conversations/c/forge/reconcile']:['/bootstrap']);
+ assert.ok(descendants(root).some(n=>n.tagName==='IMG'&&n.attributes.get('src')==='/saved.png'));
+ const input=field(root,'Message');input.value='Keep drafting';input.oninput();assert.equal(field(root,'Send message').disabled,false);
+ cleanup();
+ }
+});
+
+test('a permanently missing Gallery source leaves its completed card visible without scheduling endless publication',async()=>{
+ const root=new FakeNode('div'),calls=[];
+ const image={id:'image',type:'forge_image',role:'assistant',status:'completed',jobId:'deleted',previewUrl:'/saved.png',galleryError:'forge_job_not_found'};
+ const cleanup=mountControl({root,api:async path=>{calls.push(path);return {...bootstrap,forgeImages:{available:true,galleryPublishing:true},conversations:[scene('c',[image])]}}});
+ await settle();assert.deepEqual(calls,['/bootstrap']);assert.ok(field(root,'Message'));cleanup();
+});
+
+test('unchanged and publication-only reconciliation never replace transcript DOM, but receipts stop polling',async()=>{
+ const f=catchUpFixture();let cleanup;
+ try{
+ const root=new FakeNode('div'),image={id:'i',type:'forge_image',role:'assistant',status:'completed',jobId:'j',previewUrl:'/saved.png'};
+ const initial=scene('c',[{role:'user',content:'Keep this range'},image]);let resolve,next=initial;
+ cleanup=mountControl({root,api:async path=>path==='/bootstrap'?{...bootstrap,forgeImages:{available:true,galleryPublishing:true},conversations:[initial]}:new Promise(r=>{resolve=r})});await settle();
+ const transcript=root.querySelector('.theater-messages');resolve({conversation:structuredClone(initial)});await settle();assert.equal(root.querySelector('.theater-messages'),transcript);
+ await f.tick(1800);next={...initial,updatedAt:'new timestamp',messages:[initial.messages[0],{...image,galleryPublished:true}]};resolve({conversation:next});await settle();
+ assert.equal(root.querySelector('.theater-messages'),transcript);assert.equal([...f.timers].some(t=>t.ms===1800),false);
+ cleanup();assert.equal(f.docEvents.has('selectionchange'),false);
+ }finally{cleanup?.();f.restore()}
+});
+
+test('real reconcile changes retain a transcript selection and paint latest data immediately after it clears',async()=>{
+ const f=catchUpFixture();let cleanup;
+ try{
+ const root=new FakeNode('div'),initial=scene('c',[{role:'user',content:'Selected passage'},{id:'i',type:'forge_image',role:'assistant',status:'pending',jobId:'j'}]);let resolve;
+ cleanup=mountControl({root,api:async path=>path==='/bootstrap'?{...bootstrap,conversations:[initial]}:new Promise(r=>{resolve=r})});await settle();
+ const shell=root.querySelector('.theater-shell'),transcript=root.querySelector('.theater-messages');shell.contains=node=>descendants(shell).includes(node);
+ const selection={isCollapsed:false,anchorNode:transcript,focusNode:transcript};window.getSelection=()=>selection;
+ const input=field(root,'Message');input.value='Draft';input.oninput();transcript.scrollTop=420;transcript.scrollHeight=2000;transcript.clientHeight=500;transcript.onscroll();
+ const next={...initial,messages:[initial.messages[0],{...initial.messages[1],status:'completed',previewUrl:'/finished.png'}]};resolve({conversation:next});await settle();
+ assert.equal(root.querySelector('.theater-messages'),transcript);assert.equal(root.querySelector('.theater-image-state').textContent,'Creating image…');
+ // No pending work remains to trigger another reconcile. Selection release itself must flush.
+ selection.isCollapsed=true;f.docEvents.get('selectionchange')();await settle();
+ assert.ok(descendants(root).some(n=>n.attributes.get('src')==='/finished.png'));assert.equal(field(root,'Message'),input);assert.equal(input.value,'Draft');assert.equal(root.querySelector('.theater-messages').scrollTop,420);
+ cleanup();
+ }finally{cleanup?.();f.restore()}
+});
+
+test('reconcile defers through IME and dialogs, including identical later responses, without losing completion',async()=>{
+ for(const guard of ['ime','dialog']){
+ const f=catchUpFixture();let cleanup;
+ try{
+ const root=new FakeNode('div'),image={id:'i',type:'forge_image',role:'assistant',status:'completed',jobId:'j',previewUrl:'/before.png'},initial=scene('c',[image]);let resolve;
+ cleanup=mountControl({root,api:async path=>path==='/bootstrap'?{...bootstrap,roles:[...bootstrap.roles,{id:'other',name:'Other'}],forgeImages:{galleryPublishing:true},conversations:[initial]}:new Promise(r=>{resolve=r})});await settle();
+ const input=field(root,'Message');input.value='Still typing';input.oninput();
+ if(guard==='ime')input.listeners.get('compositionstart')();else descendants(root).find(n=>n.tagName==='BUTTON'&&n.textContent==='Group Chat').onclick();
+ const transcript=root.querySelector('.theater-messages'),dialog=root.querySelector('.theater-dialog');const next={...initial,messages:[{...image,previewUrl:'/after.png'}]};
+ resolve({conversation:next});await settle();assert.equal(root.querySelector('.theater-messages'),transcript);if(dialog)assert.equal(root.querySelector('.theater-dialog'),dialog);
+ await f.tick(1800);resolve({conversation:structuredClone(next)});await settle();assert.equal(root.querySelector('.theater-messages'),transcript);
+ if(guard==='ime')input.listeners.get('compositionend')();else field(root,'Close group chat dialog').onclick();
+ assert.ok(descendants(root).some(n=>n.attributes.get('src')==='/after.png'));assert.equal(field(root,'Message'),input);assert.equal(input.value,'Still typing');cleanup();
+ }finally{cleanup?.();f.restore()}
+ }
+});
+
+test('reconcile error feedback waits for selected text to clear and teardown discards deferred paints',async()=>{
+ const f=catchUpFixture();let cleanup;
+ try{
+ const root=new FakeNode('div'),initial=scene('c',[{type:'text_generation',role:'assistant',status:'pending'}]);let reject;
+ cleanup=mountControl({root,api:async path=>path==='/bootstrap'?{...bootstrap,conversations:[initial]}:new Promise((_,r)=>{reject=r})});await settle();
+ const shell=root.querySelector('.theater-shell'),transcript=root.querySelector('.theater-messages');shell.contains=node=>descendants(shell).includes(node);const selection={isCollapsed:false,anchorNode:transcript};window.getSelection=()=>selection;
+ reject(new Error('network_error'));await settle();assert.equal(root.querySelector('.theater-messages'),transcript);assert.doesNotMatch(root.textContent,/network error/);
+ const onSelection=f.docEvents.get('selectionchange');cleanup();selection.isCollapsed=true;onSelection();await settle();assert.equal(root.children.length,0);assert.equal(f.docEvents.size,0);
+ }finally{cleanup?.();f.restore()}
+});

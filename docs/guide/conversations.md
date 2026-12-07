@@ -10,6 +10,8 @@ Use **Rename**, **Archive**, and **Delete** beside the conversation selector to 
 
 While this Theater view remains open, it remembers each conversation’s scroll position. Updates preserve your position when reading older messages; near the bottom, the view follows new content and loaded images. Sending a message moves to the newest content, but scrolling up afterward stops following the eventual response. These positions are view-local, not saved across a reload.
 
+Updates from other tabs catch up in place when Theater regains focus, becomes visible, or reconnects, and about every 10 seconds while visible. This does not reload Theater or reset the selected role/session, composer draft, caret, or reading position. Hidden views pause snapshot refreshes. Background updates leave selected transcript text, active IME composition, and open dialogs undisturbed; real transcript changes appear when that interaction ends. Unchanged responses and Gallery-publication receipts do not rebuild the transcript. Temporary catch-up failures keep the last usable view and retry on the next trigger. If another tab deletes the selected conversation while you have a draft, this view retains it until you send, clear, or copy the draft and change sessions; it never transfers the draft to another conversation.
+
 ## Choose a model
 
 The toolbar exposes **Provider**, **Model**, **Effort**, and **Temp**.
@@ -62,13 +64,13 @@ Group roles are generated sequentially, but their replies become visible togethe
 
 A request failure before the UI receives a successful submission response removes only its temporary optimistic message and restores the submitted text if the composer is empty; a newer draft is preserved. That is different from an accepted turn that later fails during generation. Reopen the conversation and inspect its saved state before resending after an uncertain response. Copy anything important before navigating away.
 
-You can type your next message while a reply is being generated, but cannot send it until the active turn finishes. Role replies render a supported Markdown subset, including emphasis, lists, headings, links, quotations, and code blocks. Operator messages remain plain text. Raw HTML is ignored, and Markdown image syntax does not load remote images; scene illustrations use Forge cards.
+You can type your next message while a reply is being generated, but cannot send it until the active turn finishes. Ordinary operator messages and role replies render the same supported Markdown subset, including emphasis, lists, headings, links, quotations, and code blocks. Raw HTML is ignored, and Markdown image syntax does not load remote images; scene illustrations use Forge cards.
 
 At the transcript limit, start a new session. That creates a fresh transcript; it does not automatically carry forward the old story. See [limits](troubleshooting.md#conversation-limits).
 
 ## Copy text and recall earlier input
 
-Use **Copy message** on an ordinary text message to copy its saved content. Assistant text is copied as Markdown source, not rendered HTML. **Copy conversation** copies ordinary text messages with speaker headings; image and generation-status cards are excluded. These controls copy to the clipboard, not to an exported file. If copying fails, check the displayed result and browser clipboard permissions.
+Use **Copy message** on an ordinary text message to copy its saved content. Message text is copied as Markdown source, not rendered HTML. **Copy conversation** copies ordinary text messages with speaker headings; image and generation-status cards are excluded. These controls copy to the clipboard, not to an exported file. If copying fails, check the displayed result and browser clipboard permissions.
 
 At the start of the composer (with no text selection), **Arrow Up** recalls your latest saved message in this conversation; further Up presses browse earlier entries. **Arrow Down** at the end advances through the recalled history and eventually restores the draft you had before recalling. Typing or inserting an emoji leaves recall mode. Switching conversations resets recall and the composer; recalled input is never sent automatically.
 

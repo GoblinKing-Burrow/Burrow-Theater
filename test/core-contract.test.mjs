@@ -55,6 +55,7 @@ test('current Burrow Core discovers and hosts Burrow Theater with durable model 
     },
     removeForgeReferenceImage: async ({ key }) => (portraitCalls.push(['remove', key]), portraits.delete(key), null),
     createForgeImage: async input => (forgeCalls.push(['create', input]), { job: { id: 'job-1', kind: 'image', status: 'queued', artifacts: [], error: null, createdAt: '2026-10-21T00:00:00Z', updatedAt: '2026-10-21T00:00:00Z' }, replayed: false }),
+    publishForgeImageJob: async input => (forgeCalls.push(['publish', input]), { jobId: input.jobId, published: true }),
     readForgeImageJob: async input => (forgeCalls.push(['read', input]), { id: input.jobId, kind: 'image', status: 'succeeded', artifacts: [{ id: 'artifact-1', previewUrl: '/api/forge/jobs/job-1/artifacts/artifact-1' }], error: null, createdAt: '2026-10-21T00:00:00Z', updatedAt: '2026-10-21T00:01:00Z' }),
   } });
   t.after(() => host.close());
@@ -108,6 +109,8 @@ test('current Burrow Core discovers and hosts Burrow Theater with durable model 
   assert.equal(queued.jobId, 'job-1'); assert.equal(queued.status, 'pending');
   const reconciled = await invoke('POST', '/conversations/:id/forge/reconcile', {}, { id });
   const completed = reconciled.body.conversation.messages.find(message => message.id === images[0].id);
+  assert.equal(completed.galleryPublished, true);
+  assert.equal(forgeCalls.filter(([verb]) => verb === 'publish').length, 2);
   assert.equal(completed.status, 'completed'); assert.equal(completed.previewUrl, '/api/forge/jobs/job-1/artifacts/artifact-1');
   assert.equal((await invoke('DELETE', '/conversations/:id', {}, { id })).status, 200);
   assert.equal((await invoke('DELETE', '/roles/:id/reference-image', {}, { id: role.body.role.id })).body.referenceImage, null);

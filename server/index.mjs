@@ -213,6 +213,14 @@ export async function activate(context) {
   };
   const saveRoles = (items) => context.settings.set('roles', items);
   const saveConversations = (items) => context.settings.set('conversations', items);
+  const publishImage = async (image, conversationId) => {
+    try { await context.forge.jobs.publish(image.jobId); image.galleryPublished = true; }
+    catch (error) {
+      // Missing/deleted output cannot be repaired by retrying or regenerating.
+      if (['forge_job_not_found', 'forge_gallery_image_unavailable'].includes(error?.message)) image.galleryError = error.message;
+      context.logger.warn('Burrow Theater could not publish Forge image to Gallery', { conversationId, messageId: image.id, error: error instanceof Error ? error.message : 'unknown' });
+    }
+  };
   const referenceStore = () => {
     const store = context.forge?.references;
     if (!store || ['get', 'put', 'remove'].some((method) => typeof store[method] !== 'function')) fail('reference_images_unavailable', 503);
@@ -277,6 +285,7 @@ export async function activate(context) {
     const operator = { name: operatorProfile.name, avatar: operatorProfile.avatar };
     let forgeImages = { available: false, reason: 'Forge images are unavailable.' };
     try { forgeImages = await context.forge.images.status(); } catch { /* Optional capability: Theater remains usable without it. */ }
+    forgeImages = { ...forgeImages, galleryPublishing: typeof context.forge?.jobs?.publish === 'function' };
     return response(200, { ok: true, boundary: FICTION_BOUNDARY, operator, operatorProfile, forgeImages, models: await context.models.list(), roles: await readRoles(), conversations: (await readConversations()).map(publicConversation) });
   }));
 
@@ -482,19 +491,32 @@ export async function activate(context) {
       if (!current) fail('conversation_not_found', 404);
       return clone(current);
     });
-    const pending = conversation.messages.filter((message) => message.type === 'forge_image' && message.status === 'pending');
+    const canPublish = typeof context.forge?.jobs?.publish === 'function';
+    const pending = conversation.messages.filter((message) => message.type === 'forge_image' &&
+      (message.status === 'pending' || (canPublish && message.status === 'completed' && message.jobId && message.galleryPublished !== true && !message.galleryError)));
     for (const image of pending) {
+      // Old completed cards have a durable job ID already. Sharing them must not
+      // create or dispatch a replacement image, even after a transient failure.
+      if (image.status === 'completed') {
+        await publishImage(image, conversationId);
+        continue;
+      }
       try {
         const job = image.jobId
           ? await context.forge.jobs.read(image.jobId)
           : (await context.forge.images.create({ prompt: image.prompt, idempotencyKey: `message-${image.id}`,
             ...(image.referenceImages?.length ? { referenceImages: image.referenceImages } : {}) })).job;
         Object.assign(image, projectImageJob(image, job));
+        if (canPublish && image.status === 'completed') {
+          // Gallery trouble must not hide a successfully generated illustration.
+          // Keep the completed card; a later reconciliation retries publication.
+          await publishImage(image, conversationId);
+        }
       } catch (error) {
         context.logger.warn('Burrow Theater could not reconcile Forge image job', { conversationId, messageId: image.id, error: error instanceof Error ? error.message : 'unknown' });
         // A missing/replaced portrait or unsupported image model cannot become
         // valid on retry. Transport ambiguity still retries this same message key.
-        if (['agent_reference_image_missing', 'agent_reference_image_invalid', 'agent_reference_image_unsupported',
+        if (['forge_job_not_found', 'agent_reference_image_missing', 'agent_reference_image_invalid', 'agent_reference_image_unsupported',
           'agent_reference_image_image_only', 'reference_images_too_large', 'mod_capability_input_invalid'].includes(error?.message)) {
           Object.assign(image, { status: 'failed', error: error.message, updatedAt: now() });
         }
@@ -507,9 +529,16 @@ export async function activate(context) {
       let changed = false;
       conversations[index].messages = conversations[index].messages.map((message) => {
         const update = updates.get(message.id);
-        // Reconcile results are snapshots taken before Forge I/O. Only a still-pending
-        // message may accept one, so a stale request can never regress terminal state.
-        if (!update || message.status !== 'pending') return message;
+        // Reconcile results are snapshots taken before Forge I/O. A completed
+        // card may gain only its publication receipt, never regress terminal state.
+        if (!update) return message;
+        if (message.status === 'completed' && update.status === 'completed' &&
+            message.jobId === update.jobId && message.galleryPublished !== true &&
+            (update.galleryPublished === true || (update.galleryError && update.galleryError !== message.galleryError))) {
+          changed = true;
+          return { ...message, ...(update.galleryPublished === true ? { galleryPublished: true } : { galleryError: update.galleryError }) };
+        }
+        if (message.status !== 'pending') return message;
         // Once a job receipt is persisted, do not replace it with a stale/different job.
         if (message.jobId && message.jobId !== update.jobId) return message;
         changed = true;

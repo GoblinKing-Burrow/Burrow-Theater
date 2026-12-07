@@ -598,3 +598,73 @@ test('temporary Core portrait read unavailability never admits a reference-free 
   assert.equal(f.settings.get('conversations')[0].messages.length, 0);
   assert.equal(f.forgeCreates.length, 0);
 });
+
+test('finished illustrations publish once using their original Forge job; earlier completed cards backfill without generation', async () => {
+  const f = fixture(), published = [];
+  f.context.forge.jobs.publish = async jobId => (published.push(jobId), { jobId, published: true });
+  await activate(f.context);
+  assert.equal((await f.routes.get('GET /bootstrap')(req())).body.forgeImages.galleryPublishing, true);
+  await f.routes.get('PUT /roles/:id')(req({ allowForgeImages: true }, { id: 'house-goblin' }));
+  f.context.models.generateText = async () => ({ text: 'A scene.\n<!-- BURROW_FORGE_IMAGE {"prompt":"The curtain rises"} -->' });
+  const made = await createConversation(f), id = made.body.conversation.id;
+  await completeTurn(f, id);
+  const reconcile = () => f.routes.get('POST /conversations/:id/forge/reconcile')(req({}, { id }));
+  await reconcile();
+  assert.equal(f.forgeCreates.length, 1); assert.deepEqual(published, []);
+  Object.assign(f.forgeJobs.get('job-1'), { status: 'succeeded', artifacts: [{ id: 'a', previewUrl: '/api/forge/jobs/job-1/artifacts/a' }] });
+  const completed = (await reconcile()).body.conversation.messages.find(m => m.type === 'forge_image');
+  assert.equal(completed.status, 'completed'); assert.equal(completed.galleryPublished, true);
+  await reconcile(); assert.deepEqual(published, ['job-1']);
+  // A saved pre-upgrade illustration already completed; there is no new create/read.
+  const saved = f.settings.get('conversations'); delete saved[0].messages.find(m => m.type === 'forge_image').galleryPublished;
+  f.context.forge.jobs.read = () => assert.fail('Backfill must publish the existing ID, not re-read or recreate it');
+  const backfilled = (await reconcile()).body.conversation.messages.find(m => m.type === 'forge_image');
+  assert.equal(backfilled.galleryPublished, true); assert.deepEqual(published, ['job-1', 'job-1']);
+  assert.equal(f.forgeCreates.length, 1);
+});
+
+test('Gallery failure leaves illustration visible, retries only publication, and preserves concurrent conversation edits', async () => {
+  const f = fixture(); let attempts = 0;
+  const image = { id: 'image', type: 'forge_image', role: 'assistant', roleId: 'house-goblin', status: 'completed', jobId: 'original', prompt: 'Stage', previewUrl: '/saved.png' };
+  f.settings.set('conversations', [{ id: 'c', roleId: 'house-goblin', title: 'Earlier', messages: [image] }]);
+  f.context.forge.jobs.publish = async jobId => {
+    assert.equal(jobId, 'original'); attempts++;
+    if (attempts === 1) throw Error('temporary_transport_error');
+    f.settings.get('conversations')[0].title = 'Concurrent title';
+    return { jobId, published: true };
+  };
+  await activate(f.context);
+  const reconcile = () => f.routes.get('POST /conversations/:id/forge/reconcile')(req({}, { id: 'c' }));
+  const first = (await reconcile()).body.conversation.messages[0];
+  assert.equal(first.status, 'completed'); assert.equal(first.previewUrl, '/saved.png'); assert.notEqual(first.galleryPublished, true);
+  const second = (await reconcile()).body.conversation;
+  assert.equal(second.messages[0].galleryPublished, true); assert.equal(second.title, 'Concurrent title');
+  await reconcile(); assert.equal(attempts, 2); assert.equal(f.forgeCreates.length, 0);
+});
+
+test('older Core remains usable without Gallery publication and missing old artifacts do not retry forever', async () => {
+  for (const supported of [false, true]) {
+    const f = fixture(); let attempts = 0;
+    f.settings.set('conversations', [{ id: 'c', roleId: 'house-goblin', messages: [{ id: 'image', type: 'forge_image', role: 'assistant', status: 'completed', jobId: 'deleted', previewUrl: '/saved.png' }] }]);
+    if (supported) f.context.forge.jobs.publish = async () => { attempts++; throw Error('forge_job_not_found'); };
+    await activate(f.context);
+    assert.equal((await f.routes.get('GET /bootstrap')(req())).body.forgeImages.galleryPublishing, supported);
+    const reconcile = () => f.routes.get('POST /conversations/:id/forge/reconcile')(req({}, { id: 'c' }));
+    const first = (await reconcile()).body.conversation.messages[0];
+    assert.equal(first.status, 'completed');
+    if (supported) assert.equal(first.galleryError, 'forge_job_not_found');
+    await reconcile(); assert.equal(attempts, supported ? 1 : 0); assert.equal(f.forgeCreates.length, 0);
+  }
+});
+
+test('a permanently missing pending Forge job settles failed without regeneration and unlocks conversation lifecycle', async () => {
+  const f = fixture(); let reads = 0;
+  f.settings.set('conversations', [{ id: 'c', roleId: 'house-goblin', messages: [{ id: 'image', type: 'forge_image', role: 'assistant', status: 'pending', jobId: 'deleted' }] }]);
+  f.context.forge.jobs.read = async () => { reads++; throw Error('forge_job_not_found'); };
+  await activate(f.context);
+  const reconcile = () => f.routes.get('POST /conversations/:id/forge/reconcile')(req({}, { id: 'c' }));
+  const first = (await reconcile()).body.conversation.messages[0];
+  assert.equal(first.status, 'failed'); assert.equal(first.jobId, 'deleted'); assert.equal(first.error, 'forge_job_not_found');
+  await reconcile(); assert.equal(reads, 1); assert.equal(f.forgeCreates.length, 0);
+  assert.equal((await f.routes.get('DELETE /conversations/:id')(req({}, { id: 'c' }))).status, 200);
+});

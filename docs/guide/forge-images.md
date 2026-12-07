@@ -61,3 +61,18 @@ This is a narrow, optional image-generation path supplied by the mod. Theater st
 Generated images are not fed back into the roles’ text context. An illustration is not a claim that the role inspected an image, used a shell, or performed a real-world action.
 
 A malformed image directive can remain visible as reply text instead of generating an image. A terminal failed image has no dedicated retry button in this snapshot. Transient reconciliation errors may leave a card pending for another check.
+
+## Forge Gallery
+
+On compatible Core versions, a finished Theater illustration automatically
+appears in Forge Gallery using its original stored artifact: no duplicate file,
+new generation, or extra provider charge. Standard Gallery download, folders,
+and supported image-reference actions apply.
+
+Opening an older conversation also adds its previously completed illustrations
+to Gallery. A transient Gallery-publication error does not hide a finished
+illustration; the open view retries sharing its existing job. Publication never
+uploads the cast's saved reference photos. Other mods' unshared outputs remain
+private. On older Core versions without publication support, illustrations still
+work inside Theater, but Gallery integration requires a Core update as well as
+the Theater update.
