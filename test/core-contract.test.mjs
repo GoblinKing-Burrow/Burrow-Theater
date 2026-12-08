@@ -23,6 +23,19 @@ test('current Burrow Core discovers and hosts Burrow Theater with durable model 
   const modsRoot = path.join(runtimeRoot, 'mods');
   await fs.mkdir(modsRoot, { recursive: true });
   await fs.cp(root, path.join(modsRoot, 'burrow-theater'), { recursive: true, filter: source => path.basename(source) !== '.git' });
+  // Add a test-only route inside the copied Mod. Probe the actual child context,
+  // not source strings or the parent capability fixture (which may expose more).
+  const copiedServer = path.join(modsRoot, 'burrow-theater', 'server/index.mjs');
+  await fs.rename(copiedServer, `${copiedServer}.original.mjs`);
+  await fs.writeFile(copiedServer, `import { activate as activateTheater } from './index.mjs.original.mjs';
+export async function activate(context) {
+  const cleanup = await activateTheater(context);
+  context.api.get('/test-capabilities', async () => ({ status: 200, body: {
+    galleryPublication: typeof context.forge?.jobs?.publish === 'function'
+  } }));
+  return cleanup;
+}
+`);
   t.after(() => fs.rm(runtimeRoot, { recursive: true, force: true }));
   const [mod] = await discoverMods({ runtimeRoot, logger: { warn() {} } });
   assert.equal(mod.id, 'burrow-theater'); assert.equal(mod.name, 'Theater'); assert.notEqual(mod.status, 'failed', mod.error);
@@ -37,7 +50,7 @@ test('current Burrow Core discovers and hosts Burrow Theater with durable model 
   const portraitMetadata = (key, image) => image ? ({ id: image.id, contentUrl: `/api/mod-reference-images/${mod.id}/${encodeURIComponent(key)}/content?id=${image.id}`,
     mimeType: image.mimeType, fileName: image.fileName, sizeBytes: image.sizeBytes, updatedAt: image.updatedAt }) : null;
   const host = startModHost({ mod, store: await memoryStore(), logger: { debug() {}, info() {}, warn() {}, error() {} }, capabilities: {
-    listModels: async () => [{ connectionId: 'local', model: 'stheno', provider: 'ollama', reasoningEfforts: ['low', 'high'], supportsTemperature: true }],
+    listModels: async () => [{ connectionId: 'local', model: 'stheno', provider: 'ollama', reasoningEfforts: ['low', 'high'], supportsTemperature: true, supportsVision: true }],
     submitGeneration: async input => {
       canonicalGenerationInput(input);
       generations.push(input);
@@ -99,19 +112,45 @@ test('current Burrow Core discovers and hosts Burrow Theater with durable model 
   assert.equal(images.length, 2); assert.equal(images[0].jobId, null); assert.equal(forgeCalls.length, 0);
   assert.deepEqual(images.map(image => image.referenceImages), [undefined, undefined]);
   assert.match(generations[1].prompt, /canonical appearances/);
+  const inlineImage = { name: 'stage.png', type: 'image/png', size: 3, encoding: 'base64', content: 'data:image/png;base64,YWJj' };
+  const imageTurn = await invoke('POST', '/conversations/:id/turn', { content: '', attachments: [inlineImage] }, { id });
+  assert.equal(imageTurn.status, 202); assert.deepEqual(imageTurn.body.conversation.messages.find(message => message.role === 'user' && message.attachments)?.attachments, [inlineImage]);
+  let imageResult = imageTurn;
+  for (let index = 0; index < 4 && imageResult.body.conversation.messages.some(message => message.type === 'text_generation' && message.status === 'pending'); index += 1) imageResult = await invoke('POST', '/conversations/:id/generation/reconcile', {}, { id });
+  assert.deepEqual(generations.slice(-2).map(input => input.attachments), [[inlineImage], [inlineImage]]);
+  assert.match(generations.at(-1).prompt, /Image 1: stage.png/);
   const enqueued = await invoke('POST', '/conversations/:id/forge/reconcile', {}, { id });
   const references = [
     { key: `role:${role.body.role.id}`, id: roleImage.body.referenceImage.id, name: 'Mara' },
     { key: 'operator-profile', id: operatorImage.body.referenceImage.id, name: bootstrap.body.operator.name },
   ];
-  assert.deepEqual(forgeCalls.filter(([verb]) => verb === 'create').map(([, input]) => input.referenceImages), [references, references]);
+  assert.deepEqual(forgeCalls.filter(([verb]) => verb === 'create').slice(0, 2).map(([, input]) => input.referenceImages), [references, references]);
   const queued = enqueued.body.conversation.messages.find(message => message.id === images[0].id);
   assert.equal(queued.jobId, 'job-1'); assert.equal(queued.status, 'pending');
   const reconciled = await invoke('POST', '/conversations/:id/forge/reconcile', {}, { id });
   const completed = reconciled.body.conversation.messages.find(message => message.id === images[0].id);
-  assert.equal(completed.galleryPublished, true);
-  assert.equal(forgeCalls.filter(([verb]) => verb === 'publish').length, 2);
+  // Older Core hosts do not expose Gallery publication; Theater deliberately
+  // keeps completed images usable there. Assert publication only when the
+  // real host provides that capability, rather than assuming a fixture injects it.
+  const capabilityProbe = await invoke('GET', '/test-capabilities', null);
+  assert.equal(capabilityProbe.status, 200);
+  const supportsGalleryPublication = capabilityProbe.body.galleryPublication;
+  assert.equal(typeof supportsGalleryPublication, 'boolean');
+  assert.equal(completed.galleryPublished === true, supportsGalleryPublication);
+  assert.equal(forgeCalls.filter(([verb]) => verb === 'publish').length, supportsGalleryPublication ? 4 : 0);
   assert.equal(completed.status, 'completed'); assert.equal(completed.previewUrl, '/api/forge/jobs/job-1/artifacts/artifact-1');
+  const later = await invoke('POST', '/conversations/:id/turn', { content: 'Remember the picture?' }, { id });
+  assert.equal(later.status, 202);
+  let laterResult = later;
+  for (let index = 0; index < 4 && laterResult.body.conversation.messages.some(message => message.type === 'text_generation' && message.status === 'pending'); index += 1) laterResult = await invoke('POST', '/conversations/:id/generation/reconcile', {}, { id });
+  assert.deepEqual(generations.slice(-2).map(input => input.attachments), [[inlineImage], [inlineImage]]);
+  const invalidBefore = (await invoke('GET', '/bootstrap', null)).body.conversations.find(item => item.id === id).messages;
+  const invalid = await invoke('POST', '/conversations/:id/turn', { content: '', attachments: [{ ...inlineImage, content: 'https://example.test/image.png' }] }, { id });
+  assert.equal(invalid.status, 400);
+  assert.deepEqual((await invoke('GET', '/bootstrap', null)).body.conversations.find(item => item.id === id).messages, invalidBefore);
+  // Settle the Forge work requested by the additional image-history turn.
+  await invoke('POST', '/conversations/:id/forge/reconcile', {}, { id });
+  await invoke('POST', '/conversations/:id/forge/reconcile', {}, { id });
   assert.equal((await invoke('DELETE', '/conversations/:id', {}, { id })).status, 200);
   assert.equal((await invoke('DELETE', '/roles/:id/reference-image', {}, { id: role.body.role.id })).body.referenceImage, null);
   assert.equal((await invoke('DELETE', '/operator-profile/reference-image', {})).body.referenceImage, null);

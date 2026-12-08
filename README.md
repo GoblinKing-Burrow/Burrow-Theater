@@ -65,9 +65,13 @@ replies. Ambiguous admission failures retain the same idempotency key for retry.
 ### Canonical reference photos
 
 In Theater Settings, saved roles and the operator/player profile have a separate
-**Reference photo** control. Upload or focus that control and paste an original
+**Reference photo** control. Choose **Paste** to read a clipboard image, or use
+the focused Ctrl+V/⌘V field when direct clipboard access is unavailable. You can
+also upload or focus that control and paste an original
 PNG, JPEG, or WebP (up to 20 MiB). Photos save independently of name/SOUL/profile
-and display-avatar drafts; display avatars are unchanged. Save a new role before
+and display-avatar drafts; display avatars are unchanged. The **Avatar** control
+also offers **Paste**, with the same keyboard fallback; avatar images are optimized
+and saved with the role/profile form. Save a new role before
 adding its reference photo. Replace/remove changes the canonical photo used for
 future illustrations, not existing generated images. Pending text/image work can
 block changes; retry after that work finishes. Preview loading uses Burrow's

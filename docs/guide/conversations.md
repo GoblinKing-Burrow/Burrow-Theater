@@ -4,7 +4,7 @@
 
 Choose a role in the **Roles** rail, then use the conversation selector. The selector shows conversations that include that role, including groups. **New session** starts a separate transcript for the selected role.
 
-Switching roles or conversations clears an unsent composer draft. Send or copy it first if you need to keep it.
+While this Theater view remains open, unsent text and image drafts are kept separately for each conversation. Switching roles or conversations restores that conversation’s draft; drafts are not saved across a reload.
 
 Use **Rename**, **Archive**, and **Delete** beside the conversation selector to manage a transcript. Archived conversations remain available in the selector and are clearly marked; Theater never silently expires them. Choose **Restore** before sending another message in an archived conversation. Delete opens **Delete conversation?**; choose **Cancel** to keep it or **Delete conversation** to permanently remove it. Escape cancels the dialog. Lifecycle actions are disabled while text or Forge image work is pending. New conversations receive a cast-and-time fallback title; the first submitted message supplies an automatic title unless you have named the conversation yourself.
 
@@ -52,9 +52,14 @@ The same page also has a separate **Reference photo** control. Upload or paste a
 - Your Theater-specific operator name and profile/context.
 - Names of the participants and an instruction to reply as itself.
 - The conversation’s text, including earlier replies from the current group turn.
+- Every image attached to an operator message, supplied in original order with its message and filename identified in the transcript. Image input requires a vision-capable model. You can select a model without vision, but sending another turn in a conversation with uploaded images is rejected until you choose a capable model.
 - Optional image-direction instructions when that role’s Forge images setting is enabled.
 
-There is no Brains retrieval, agent tool execution, workspace loading, or automatic conversation compaction in this path. Image messages are excluded from later text prompts; roles are not shown the generated image pixels.
+There is no Brains retrieval, agent tool execution, workspace loading, or automatic conversation compaction in this path. Forge-generated illustration cards are not sent back to text models; roles are not shown those generated image pixels.
+
+## Image inputs
+
+Attach PNG, JPEG, WebP, or GIF images to a message. Images are saved inline with the operator message and remain part of the conversation after reload. You can send images without text. Each image input is limited to 30,000,000 encoded characters, with no separate attachment-count limit. Theater accepts inline base64 image data only; URLs and file references are rejected. Image input is sent to every role in a group and again on later turns so each model request can see the conversation’s images. Image prompts include the filename and message order. A model must advertise vision support to accept image turns or continue a conversation that already contains images.
 
 ## Saving and failed turns
 
@@ -62,7 +67,7 @@ Conversations persist in Theater’s Core-managed settings. Submitting a turn sa
 
 Group roles are generated sequentially, but their replies become visible together only after every participant succeeds. A later role failure does not publish a partial cast reply. The saved user message and a failed-generation card remain; provider requests already made may still count toward usage. There is no dedicated retry button for a failed text generation.
 
-A request failure before the UI receives a successful submission response removes only its temporary optimistic message and restores the submitted text if the composer is empty; a newer draft is preserved. That is different from an accepted turn that later fails during generation. Reopen the conversation and inspect its saved state before resending after an uncertain response. Copy anything important before navigating away.
+A request failure before the UI receives a successful submission response removes only its temporary optimistic message and restores the submitted text and images to their original conversation when its draft has not been edited since submission. Newer drafts, including deliberately cleared captions, are preserved. That is different from an accepted turn that later fails during generation. Reopen the conversation and inspect its saved state before resending after an uncertain response. Copy anything important before navigating away.
 
 You can type your next message while a reply is being generated, but cannot send it until the active turn finishes. Ordinary operator messages and role replies render the same supported Markdown subset, including emphasis, lists, headings, links, quotations, and code blocks. Raw HTML is ignored, and Markdown image syntax does not load remote images; scene illustrations use Forge cards.
 
@@ -72,7 +77,7 @@ At the transcript limit, start a new session. That creates a fresh transcript; i
 
 Use **Copy message** on an ordinary text message to copy its saved content. Message text is copied as Markdown source, not rendered HTML. **Copy conversation** copies ordinary text messages with speaker headings; image and generation-status cards are excluded. These controls copy to the clipboard, not to an exported file. If copying fails, check the displayed result and browser clipboard permissions.
 
-At the start of the composer (with no text selection), **Arrow Up** recalls your latest saved message in this conversation; further Up presses browse earlier entries. **Arrow Down** at the end advances through the recalled history and eventually restores the draft you had before recalling. Typing or inserting an emoji leaves recall mode. Switching conversations resets recall and the composer; recalled input is never sent automatically.
+At the start of the composer (with no text selection), **Arrow Up** recalls your latest saved message in this conversation; further Up presses browse earlier entries. **Arrow Down** at the end advances through the recalled history and eventually restores the draft you had before recalling. Typing or inserting an emoji leaves recall mode. Switching conversations resets recall and restores the selected conversation’s draft; recalled input is never sent automatically.
 
 ## Assembled prompt limit
 

@@ -7,6 +7,7 @@ const IMAGE_DIRECTIVE = Object.freeze({
   prompt: `# Optional image direction\nYou may request one image for your reply. This is not a tool call. If an image would genuinely add to the scene, append exactly one directive on its own final line using this exact form:\n<!-- BURROW_FORGE_IMAGE {\"prompt\":\"A complete standalone image prompt\"} -->\nThe JSON must contain only the string key \"prompt\". Do not mention the directive or image generation in your prose. Omit it entirely when an image would not help.`
 });
 const MAX = Object.freeze({ name: 120, soul: 48000, profile: 24000, message: 24000, imagePrompt: 4000, transcript: 400, outputTokens: 8192, prompt: 100000 });
+const IMAGE_INPUT_MAX_CHARS = 30_000_000;
 const DEFAULT_ROLE = Object.freeze({
   id: 'house-goblin',
   name: 'The House Goblin',
@@ -45,6 +46,7 @@ function errorResponse(error, logger) {
     agent_reference_image_invalid: 400, agent_reference_image_too_large: 413,
     mod_reference_image_invalid: 400, mod_capability_input_invalid: 400,
     mod_capability_unavailable: 503,
+    model_vision_not_supported: 400,
   };
   const status = Number(error?.statusCode) || coreStatus[code] || 500;
   if (status === 500) logger.error('Burrow Theater request failed', { error: code });
@@ -52,6 +54,22 @@ function errorResponse(error, logger) {
 }
 function now() { return new Date().toISOString(); }
 function clone(value) { return structuredClone(value); }
+function validateImageAttachments(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) fail('attachments_invalid');
+  return value.map((item) => {
+    if (!plain(item) || Object.keys(item).some((key) => !['name', 'type', 'size', 'encoding', 'content'].includes(key)) ||
+      typeof item.name !== 'string' || !item.name.trim() || typeof item.type !== 'string' ||
+      !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(item.type.toLowerCase()) ||
+      item.encoding !== 'base64' || !Number.isSafeInteger(item.size) || item.size < 0 || typeof item.content !== 'string' ||
+      item.content.length > IMAGE_INPUT_MAX_CHARS) fail('attachments_invalid');
+    const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(item.content);
+    if (!match || match[1] !== item.type.toLowerCase() || match[2].length % 4 !== 0) fail('attachments_invalid');
+    const bytes = Buffer.from(match[2], 'base64');
+    if (!bytes.length || bytes.toString('base64') !== match[2] || bytes.length !== item.size) fail('attachments_invalid');
+    return { name: item.name.trim(), type: match[1], size: item.size, encoding: 'base64', content: item.content };
+  });
+}
 const REFERENCE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 function validateReferenceUpload(body) {
   if (!plain(body) || Object.keys(body).some((key) => !['fileName', 'content'].includes(key)) ||
@@ -185,7 +203,12 @@ function generationControls(conversation, model) {
 }
 function buildPrompt(role, conversation, roles, operatorProfile, referenceImages = []) {
   const operatorName = operatorProfile?.name || 'You';
-  const transcript = conversation.messages.filter((message) => message.type !== 'forge_image').map((message) => `${message.role === 'user' ? operatorName : message.roleName || roles.find((item) => item.id === message.roleId)?.name || message.roleId || 'Role'}:\n${message.content}`).join('\n\n');
+  let imageIndex = 0;
+  const transcript = conversation.messages.filter((message) => message.type !== 'forge_image').map((message) => {
+    const speaker = message.role === 'user' ? operatorName : message.roleName || roles.find((item) => item.id === message.roleId)?.name || message.roleId || 'Role';
+    const images = message.attachments?.map((image) => `[Image ${++imageIndex}: ${image.name}]`).join('\n') || '';
+    return `${speaker}:\n${message.content || ''}${images ? `${message.content ? '\n' : ''}${images}` : ''}`;
+  }).join('\n\n');
   const cast = conversation.roleIds.map((roleId) => roles.find((item) => item.id === roleId)?.name || roleId).join(', ');
   const player = [`Name: ${operatorName}`, operatorProfile?.profile || ''].filter(Boolean).join('\n\n');
   const portraitDirection = role.allowForgeImages && referenceImages.length
@@ -375,8 +398,10 @@ export async function activate(context) {
   })));
   context.api.post('/conversations/:id/turn', route(async ({ params, body }) => serial(async () => {
     const conversationId = id(params.id);
-    if (!plain(body) || Object.keys(body).some((key) => !['content', 'maxTokens'].includes(key))) fail('turn_invalid');
-    const content = text(body.content, 'message', MAX.message, { required: true });
+    if (!plain(body) || Object.keys(body).some((key) => !['content', 'attachments', 'maxTokens'].includes(key))) fail('turn_invalid');
+    const attachments = validateImageAttachments(body.attachments);
+    const content = text(body.content, 'message', MAX.message);
+    if (!content && !attachments.length) fail('message_invalid');
     const maxTokens = body.maxTokens === undefined ? 1200 : body.maxTokens;
     if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX.outputTokens) fail('max_tokens_invalid');
     const conversations = await readConversations(); const index = conversations.findIndex((item) => item.id === conversationId);
@@ -391,20 +416,22 @@ export async function activate(context) {
     if (conversation.messages.length + 1 + selectedRoles.length + enabledImageRoles > MAX.transcript) fail('conversation_message_limit', 409);
     const model = (await context.models.list()).find((item) => item.connectionId === conversation.connectionId && item.model === conversation.model);
     if (!model) fail('model_not_found', 404);
+    const historicalAttachments = conversation.messages.flatMap((message) => message.attachments || []);
+    if ((historicalAttachments.length || attachments.length) && model.supportsVision !== true) fail('model_vision_not_supported');
     const controls = generationControls(conversation, model);
     const operatorProfile = await readOperatorProfile();
     const referenceImages = await castReferences(selectedRoles, operatorProfile);
     if (conversation.titleSource === 'fallback' && !conversation.messages.some((message) => message.role === 'user')) {
-      const derived = automaticTitle(content);
+      const derived = automaticTitle(content || attachments[0]?.name);
       if (derived) { conversation.title = derived; conversation.titleSource = 'automatic'; }
     }
-    conversation.messages.push({ id: randomUUID(), role: 'user', content, createdAt: now() });
+    conversation.messages.push({ id: randomUUID(), role: 'user', content, ...(attachments.length ? { attachments: clone(attachments) } : {}), createdAt: now() });
     const firstRole = selectedRoles[0];
     const turnSnapshot = { roles: selectedRoles.map(clone), nextRoleIndex: 1, completedMessages: [], connectionId: conversation.connectionId,
       model: conversation.model, maxTokens, controls: clone(controls), operatorProfile: clone(operatorProfile), referenceImages };
     conversation.messages.push(generationMessage({ role: firstRole,
       generationRequest: { connectionId: conversation.connectionId, model: conversation.model,
-        prompt: buildPrompt(firstRole, conversation, selectedRoles, operatorProfile, referenceImages), maxTokens, ...controls }, turnSnapshot }));
+        prompt: buildPrompt(firstRole, conversation, selectedRoles, operatorProfile, referenceImages), ...(attachments.length || historicalAttachments.length ? { attachments: [...historicalAttachments, ...attachments] } : {}), maxTokens, ...controls }, turnSnapshot }));
     conversation.updatedAt = now(); conversations[index] = conversation; await saveConversations(conversations);
     return response(202, { ok: true, conversation: publicConversation(conversation) });
   })));
@@ -453,7 +480,9 @@ export async function activate(context) {
             const nextSnapshot = { ...snapshot, nextRoleIndex: snapshot.nextRoleIndex + 1, completedMessages };
             const nextMessage = generationMessage({ role: nextRole,
               generationRequest: { connectionId: snapshot.connectionId, model: snapshot.model,
-                prompt: buildPrompt(nextRole, promptConversation, snapshot.roles, snapshot.operatorProfile, snapshot.referenceImages), maxTokens: snapshot.maxTokens, ...snapshot.controls },
+                prompt: buildPrompt(nextRole, promptConversation, snapshot.roles, snapshot.operatorProfile, snapshot.referenceImages),
+                ...(promptConversation.messages.some((item) => item.attachments?.length) ? { attachments: promptConversation.messages.flatMap((item) => item.attachments || []) } : {}),
+                maxTokens: snapshot.maxTokens, ...snapshot.controls },
               turnSnapshot: nextSnapshot });
             conversations[index].messages.splice(messageIndex, 1, nextMessage);
           } else {

@@ -99,6 +99,60 @@ test('conversation turn uses Core text generation with tools null and only SOUL 
   assert.deepEqual([...f.settings.keys()], ['conversations']);
 });
 
+test('image-only turns persist ordered inline images and carry image history through group replies and later turns', async () => {
+  const f = await groupFixture(); const created = await groupCreate(f); const id = created.body.conversation.id;
+  f.models[0].supportsVision = true;
+  const images = [
+    { name: 'first.png', type: 'image/png', size: 3, encoding: 'base64', content: 'data:image/png;base64,YWJj' },
+    { name: 'second.webp', type: 'image/webp', size: 3, encoding: 'base64', content: 'data:image/webp;base64,ZGVm' },
+  ];
+  const accepted = await f.routes.get('POST /conversations/:id/turn')(req({ content: '', attachments: images }, { id }));
+  assert.equal(accepted.status, 202); assert.deepEqual(accepted.body.conversation.messages[0].attachments, images);
+  await reconcileGeneration(f, id); await reconcileGeneration(f, id);
+  assert.deepEqual(f.generations[0].attachments, images); assert.deepEqual(f.generations[1].attachments, images);
+  assert.match(f.generations[0].prompt, /Rob:\n\[Image 1: first.png\]\n\[Image 2: second.webp\]/);
+  assert.match(f.generations[1].prompt, /Rob:\n\[Image 1: first.png\]/);
+  await completeTurn(f, id, 'What was in those pictures?');
+  assert.deepEqual(f.generations.at(-2).attachments, images); assert.deepEqual(f.generations.at(-1).attachments, images);
+  assert.match(f.generations.at(-1).prompt, /Image 2: second.webp/);
+  const third = { ...images[0], name: 'third.png' };
+  const next = await f.routes.get('POST /conversations/:id/turn')(req({ content: 'Compare with earlier pictures', attachments: [third] }, { id }));
+  assert.equal(next.status, 202);
+  await reconcileGeneration(f, id); await reconcileGeneration(f, id);
+  for (const generation of f.generations.slice(-2)) {
+    assert.deepEqual(generation.attachments, [...images, third]);
+    assert.match(generation.prompt, /Image 1: first.png/);
+    assert.match(generation.prompt, /Image 2: second.webp/);
+    assert.match(generation.prompt, /Rob:\nCompare with earlier pictures\n\[Image 3: third.png\]/);
+    assert.equal((generation.prompt.match(/\[Image 1:/g) || []).length, 1);
+  }
+  const restarted = await activate(f.context);
+  const bootstrap = await f.routes.get('GET /bootstrap')(req());
+  assert.deepEqual(bootstrap.body.conversations.find(item => item.id === id).messages[0].attachments, images);
+  restarted();
+});
+
+test('image inputs reject malformed data atomically and vision gate rejects without transcript mutation', async () => {
+  const f = fixture(); await activate(f.context); const created = await createConversation(f); const id = created.body.conversation.id;
+  const before = structuredClone(f.settings.get('conversations'));
+  const valid = { name: 'x.png', type: 'image/png', size: 3, encoding: 'base64', content: 'data:image/png;base64,YWJj' };
+  for (const bad of [
+    { ...valid, extra: true }, { ...valid, content: 'https://example.com/a.png' },
+    { ...valid, content: 'data:image/png;base64,YWJ=' }, { ...valid, type: 'image/svg+xml' },
+    { ...valid, size: 2 }, { ...valid, encoding: 'url' },
+  ]) {
+    const result = await f.routes.get('POST /conversations/:id/turn')(req({ content: '', attachments: [bad] }, { id }));
+    assert.equal(result.status, 400);
+    assert.deepEqual(f.settings.get('conversations'), before);
+  }
+  const noContent = await f.routes.get('POST /conversations/:id/turn')(req({ content: ' ' }, { id }));
+  assert.equal(noContent.status, 400); assert.deepEqual(f.settings.get('conversations'), before);
+  const unsupported = await f.routes.get('POST /conversations/:id/turn')(req({ content: '', attachments: [valid] }, { id }));
+  assert.equal(unsupported.status, 400); assert.equal(unsupported.body.error, 'model_vision_not_supported');
+  assert.deepEqual(f.settings.get('conversations'), before);
+  assert.equal(f.generations.length, 0);
+});
+
 test('conversation role and model can be changed while preserving transcript', async () => {
   const f = fixture(); await activate(f.context); const created = await createConversation(f); const conversationId = created.body.conversation.id;
   await completeTurn(f, conversationId, 'Hello');

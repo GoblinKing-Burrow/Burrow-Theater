@@ -385,3 +385,125 @@ test('reconcile error feedback waits for selected text to clear and teardown dis
  const onSelection=f.docEvents.get('selectionchange');cleanup();selection.isCollapsed=true;onSelection();await settle();assert.equal(root.children.length,0);assert.equal(f.docEvents.size,0);
  }finally{cleanup?.();f.restore()}
 });
+
+for (const section of ['roles', 'profile']) {
+ test(`${section} image Paste offers focused HTTP fallback and accepts clipboard items`, async () => {
+  const root=new FakeNode('div'), calls=[];
+  const oldNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator'), oldReader=globalThis.FileReader;
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});
+  globalThis.FileReader=class { readAsDataURL(file){ this.result=file.content; this.onload(); } };
+  try {
+   const cleanup=mountSettings({section,primary:{replace:n=>root.replaceChildren(...n)},api:async(path,init={})=>{
+    if(path==='/bootstrap')return bootstrap;
+    calls.push({path,init});return{ok:true,...(section==='roles'?{roleId:'house-goblin'}:{}),referenceImage:null};
+   }});
+   await settle();
+   const editors=descendants(root).filter(n=>['Avatar','Reference photo'].includes(n.attributes.get('aria-label')));
+   assert.equal(editors.length,2);
+   for(const editor of editors){
+    const paste=descendants(editor).find(n=>n.tagName==='BUTTON'&&n.textContent==='Paste');
+    assert.equal(paste.disabled,false);await paste.onclick();
+    const target=descendants(editor).find(n=>n.attributes.get('aria-label')?.startsWith('Paste '));
+    assert.equal(document.activeElement,target);assert.equal(target.hidden,false);
+    editor.onpaste({target,clipboardData:{items:[]},preventDefault(){}});
+    assert.match(editor.textContent,/No image found/);
+   }
+   const reference=editors[1],file={type:'image/png',size:8,name:'original.png',content:'data:image/png;base64,b3JpZw=='};
+   let prevented=false;reference.onpaste({clipboardData:{items:[{type:file.type,getAsFile:()=>file}]},preventDefault(){prevented=true;}});
+   await settle();assert.equal(prevented,true);
+   assert.deepEqual(JSON.parse(calls.at(-1).init.body),{fileName:'original.png',content:file.content});
+   cleanup();
+  } finally {if(oldNavigator)Object.defineProperty(globalThis,'navigator',oldNavigator);else delete globalThis.navigator;globalThis.FileReader=oldReader;}
+ });
+}
+
+test('clipboard permission denial falls back and late reads cannot cross teardown',async()=>{
+ const root=new FakeNode('div'),old=Object.getOwnPropertyDescriptor(globalThis,'navigator');let resolve;
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{read:async()=>{throw Error('denied')}}}});
+ try{
+ const cleanup=mountSettings({section:'roles',primary:{replace:n=>root.replaceChildren(...n)},api:async path=>path==='/bootstrap'?bootstrap:{ok:true,roleId:'house-goblin',referenceImage:null}});await settle();
+ const editor=descendants(root).find(n=>n.attributes.get('aria-label')==='Reference photo');
+ const paste=descendants(editor).find(n=>n.tagName==='BUTTON'&&n.textContent==='Paste');
+ await paste.onclick();assert.match(editor.textContent,/Clipboard access unavailable/);assert.match(document.activeElement.attributes.get('aria-label'),/Paste reference/);
+ navigator.clipboard.read=()=>new Promise(r=>{resolve=r});const pending=paste.onclick();cleanup();
+ resolve([{types:['image/png'],getType:()=>{throw Error('Must not read stale blob')}}]);await pending;
+ assert.equal(root.children.length,0);
+ }finally{if(old)Object.defineProperty(globalThis,'navigator',old);else delete globalThis.navigator;}
+});
+
+test('reference Paste reads Clipboard API original bytes and ignores a superseded getType result',async()=>{
+ const root=new FakeNode('div'),old=Object.getOwnPropertyDescriptor(globalThis,'navigator'),oldReader=globalThis.FileReader,calls=[];
+ let releaseBlob;
+ const slowBlob=new Promise(r=>{releaseBlob=r});
+ let reads=0;
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{read:async()=>[{types:['text/plain','image/png'],getType:async type=>{assert.equal(type,'image/png');if(++reads===1)return slowBlob;return new Blob(['new-original'],{type});}}]}}});
+ globalThis.FileReader=class {async readAsDataURL(file){this.result=`data:${file.type};base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`;this.onload();}};
+ try{
+ const cleanup=mountSettings({section:'roles',primary:{replace:n=>root.replaceChildren(...n)},api:async(path,init={})=>{if(path==='/bootstrap')return bootstrap;calls.push({path,init});return{ok:true,roleId:'house-goblin',referenceImage:null}}});await settle();
+ const editor=descendants(root).find(n=>n.attributes.get('aria-label')==='Reference photo'),paste=descendants(editor).find(n=>n.tagName==='BUTTON'&&n.textContent==='Paste');
+ const first=paste.onclick();await settle();await paste.onclick();await settle();
+ releaseBlob(new Blob(['old-original'],{type:'image/png'}));await first;await settle();
+ const puts=calls.filter(c=>c.init.method==='PUT');assert.equal(puts.length,1);
+ assert.equal(JSON.parse(puts[0].init.body).content,'data:image/png;base64,bmV3LW9yaWdpbmFs');
+ cleanup();
+ }finally{if(old)Object.defineProperty(globalThis,'navigator',old);else delete globalThis.navigator;globalThis.FileReader=oldReader;}
+});
+
+const uploaded={name:'garden.png',type:'image/png',size:8,encoding:'base64',content:'data:image/png;base64,b3JpZw=='};
+function imageFixture(api){const root=new FakeNode('div');const cleanup=mountControl({root,api:async(path,init)=>path==='/bootstrap'?{...bootstrap,models:bootstrap.models.map(m=>({...m,supportsVision:true})),conversations:[scene()]}:api(path,init)});return{root,cleanup}}
+const pasteImage=(root,file=uploaded)=>root.querySelector('.theater-chat').onpaste({clipboardData:{items:[{type:file.type,getAsFile:()=>file}]},preventDefault(){}});
+test('composer stages upload, clipboard items and dropped images; removes previews and sends image-only original bytes',async()=>{
+ const old=globalThis.FileReader;globalThis.FileReader=class{readAsDataURL(file){this.result=file.content;this.onload()}};
+ try{const calls=[],f=imageFixture(async(path,init)=>{calls.push({path,init});return{conversation:scene('c',[{role:'user',content:'',attachments:[uploaded]}])}});await settle();
+ const chooser=field(f.root,'Choose images');chooser.files=[uploaded];chooser.onchange();await settle();pasteImage(f.root);await settle();f.root.querySelector('.theater-chat').ondrop({dataTransfer:{files:[{...uploaded,type:'image/gif',name:'stage.gif',content:'data:image/gif;base64,b3JpZw=='}]},preventDefault(){}});await settle();
+ assert.equal(descendants(f.root).filter(n=>n.className==='theater-image-draft').length,3);field(f.root,'Remove stage.gif').onclick();assert.equal(descendants(f.root).filter(n=>n.className==='theater-image-draft').length,2);assert.equal(field(f.root,'Send message').disabled,false);await field(f.root,'Send message').onclick();await settle();
+ assert.deepEqual(JSON.parse(calls[0].init.body),{content:'',attachments:[uploaded,uploaded]});assert.equal(descendants(f.root).filter(n=>n.className==='theater-image-draft').length,0);assert.ok(field(f.root,'Open image: garden.png'));f.cleanup();
+ }finally{globalThis.FileReader=old}
+});
+test('failed image send restores attachments alongside newer text; invalid types and oversize files never read',async()=>{
+ const old=globalThis.FileReader;let reads=0;globalThis.FileReader=class{readAsDataURL(file){reads++;this.result=file.content;this.onload()}};
+ try{let reject;const f=imageFixture(()=>new Promise((_,r)=>{reject=r}));await settle();pasteImage(f.root,{...uploaded,type:'image/svg+xml'});pasteImage(f.root,{...uploaded,size:22500000});await settle();assert.equal(reads,0);pasteImage(f.root);await settle();const input=field(f.root,'Message');input.value='Original';input.oninput();field(f.root,'Send message').onclick();input.value='Newer draft';input.oninput();reject(Error('provider_failed'));await settle();assert.equal(input.value,'Newer draft');assert.ok(field(f.root,'Remove garden.png'));assert.match(f.root.textContent,/provider failed/);f.cleanup();
+ }finally{globalThis.FileReader=old}
+});
+test('non-vision model disables image picker and explains paste rejection without losing text',async()=>{
+ const root=new FakeNode('div'),cleanup=mountControl({root,api:async()=>({...bootstrap,conversations:[scene()]})});await settle();assert.equal(field(root,'Choose images').disabled,true);const input=field(root,'Message');input.value='Text remains';input.oninput();pasteImage(root);await settle();assert.match(root.textContent,/vision-capable/);assert.equal(input.value,'Text remains');assert.equal(field(root,'Send message').disabled,false);cleanup();
+});
+test('persisted uploaded and Forge images share keyboard-accessible close, Escape and focus restoration',async()=>{
+ const root=new FakeNode('div'),cleanup=mountControl({root,api:async()=>({...bootstrap,conversations:[scene('c',[{role:'user',content:'',attachments:[uploaded,{content:'data:image/svg+xml;base64,YQ=='}]},{role:'assistant',type:'forge_image',status:'completed',previewUrl:'/saved.png',prompt:'Stage'}])]})});await settle();
+ const triggers=descendants(root).filter(n=>n.className==='theater-image-open');assert.equal(triggers.length,2);
+ for(const trigger of triggers){trigger.focus();trigger.onclick();let dialog=descendants(root).find(n=>n.tagName==='DIALOG');assert.ok(dialog);assert.equal(document.activeElement.textContent,'Close');dialog.oncancel({preventDefault(){}});assert.equal(document.activeElement,trigger);assert.equal(descendants(root).some(n=>n.tagName==='DIALOG'),false);trigger.onclick();dialog=descendants(root).find(n=>n.tagName==='DIALOG');descendants(dialog).find(n=>n.textContent==='Close'&&n.tagName==='BUTTON').onclick();assert.equal(document.activeElement,trigger)}cleanup();
+});
+test('slow image reads stay in their original conversation and cannot paint after teardown',async()=>{
+ const old=globalThis.FileReader;let finish;globalThis.FileReader=class{readAsDataURL(file){finish=()=>{this.result=file.content;this.onload()}}};
+ try{const root=new FakeNode('div'),cleanup=mountControl({root,api:async()=>({...bootstrap,models:bootstrap.models.map(m=>({...m,supportsVision:true})),conversations:[scene('a'),scene('b')]})});await settle();pasteImage(root);assert.equal(field(root,'Send message').disabled,true);const selector=field(root,'Conversation');selector.value='b';selector.onchange();finish();await settle();assert.equal(descendants(root).filter(n=>n.className==='theater-image-draft').length,0);const back=field(root,'Conversation');back.value='a';back.onchange();assert.ok(field(root,'Remove garden.png'));pasteImage(root);cleanup();finish();await settle();assert.equal(root.children.length,0);
+ }finally{globalThis.FileReader=old}
+});
+
+test('rejected caption and image stay with their conversation across role switches without overwriting newer drafts',async()=>{
+ const old=globalThis.FileReader;globalThis.FileReader=class{readAsDataURL(file){this.result=file.content;this.onload()}};
+ try{for(const newer of [null,'Newer caption','']){
+  const root=new FakeNode('div');let reject;
+  const cleanup=mountControl({root,api:async path=>path==='/bootstrap'?{...bootstrap,models:bootstrap.models.map(m=>({...m,supportsVision:true})),roles:[...bootstrap.roles,{id:'second',name:'Second'}],conversations:[scene('a'),{...scene('b'),roleId:'second',roleIds:['second']}]}:new Promise((_,r)=>{reject=r})});
+  await settle();pasteImage(root);await settle();let input=field(root,'Message');input.value='Original caption';input.oninput();field(root,'Send message').onclick();
+  if(newer!==null){input=field(root,'Message');input.value='Editing';input.oninput();input.value=newer;input.oninput()}
+  const selectRole=name=>descendants(root).find(n=>n.tagName==='BUTTON'&&n.className.split(' ').includes('theater-role')&&n.textContent.includes(name)).onclick();
+  selectRole('Second');input=field(root,'Message');input.value='B draft';input.oninput();reject(Error('provider_failed'));await settle();
+  assert.equal(field(root,'Message').value,'B draft');assert.equal(field(root,'Remove garden.png'),undefined);
+  selectRole('House Goblin');assert.equal(field(root,'Message').value,newer===null?'Original caption':newer);assert.ok(field(root,'Remove garden.png'));
+  selectRole('Second');assert.equal(field(root,'Message').value,'B draft');cleanup();
+ }}finally{globalThis.FileReader=old}
+});
+
+test('conversation selector preserves separate unsent captions and images',async()=>{
+ const old=globalThis.FileReader;globalThis.FileReader=class{readAsDataURL(file){this.result=file.content;this.onload()}};
+ try{const root=new FakeNode('div'),cleanup=mountControl({root,api:async()=>({...bootstrap,models:bootstrap.models.map(m=>({...m,supportsVision:true})),conversations:[scene('a'),scene('b')]})});await settle();
+ field(root,'Message').value='A caption';field(root,'Message').oninput();pasteImage(root);await settle();
+ const choose=id=>{const selector=field(root,'Conversation');selector.value=id;selector.onchange()};choose('b');assert.equal(field(root,'Message').value,'');field(root,'Message').value='B caption';field(root,'Message').oninput();choose('a');assert.equal(field(root,'Message').value,'A caption');assert.ok(field(root,'Remove garden.png'));choose('b');assert.equal(field(root,'Message').value,'B caption');assert.equal(field(root,'Remove garden.png'),undefined);cleanup();
+ }finally{globalThis.FileReader=old}
+});
+
+test('mobile image composer has a viewport-bounded scroll container instead of overflowing a hidden host',async()=>{
+ const f=imageFixture(async()=>({}));await settle();const css=descendants(f.root).find(n=>n.tagName==='STYLE').textContent;
+ assert.match(css,/@media\(max-width:700px\)\{\.theater-shell\{[^}]*height:100%;min-height:0;[^}]*overflow:auto/);
+ assert.match(css,/\.theater-composer-wrap\{[^}]*flex-shrink:0/);f.cleanup();
+});
