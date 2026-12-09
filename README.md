@@ -14,7 +14,7 @@ A Theater conversation is deliberately small:
 SOUL role + conversation transcript → selected text model → reply
 ```
 
-The role is defined with the same SOUL-style Markdown used by Burrow agents. Theater does not provide tools, workspace context, task state, Brains, handoffs, subagents, or runtime-proof behavior. It uses Core's configured text models directly with `tools: null` and stores its roles and conversations only in the mod's Core-namespaced settings.
+The role is defined with the same SOUL-style Markdown used by Burrow agents. Theater does not provide tools, workspace context, task state, Brains, handoffs, subagents, or runtime-proof behavior. It uses the revised shared Core conversation service for tool-free fictional execution and durable transcripts. Theater retains roles, scene metadata, legacy history and image receipts in its Mod settings. See the [server migration contract and acceptance gaps](docs/shared-core-migration.md).
 
 ## Current experience
 
@@ -24,7 +24,7 @@ The role is defined with the same SOUL-style Markdown used by Burrow agents. The
 - Rename, archive/restore and permanently delete conversations when no work is pending
 - Optional Forge images enabled independently for each role when Core has an image model available
 - Configured model selection, including local text-only models
-- Persistent conversations with immediate operator-message feedback and Core-backed durable text-generation reconciliation
+- Persistent conversations with immediate operator-message feedback and shared Core input admission and ordered character attempts
 - Explicit fiction boundary with no operational agent behavior
 - Responsive desktop and mobile layouts
 
@@ -34,7 +34,7 @@ Start with the [Theater guide](docs/guide/index.md) for roles, group conversatio
 
 ## Development
 
-Requires Node.js 22.13+ and a sibling `Burrow-Backend` checkout for the Core contract test.
+Requires Node.js 22.13+ and the revised sibling backend for service integration. See the [integration recipe](docs/shared-core-migration.md#integration-and-verification-recipe).
 
 ```sh
 npm run build
@@ -50,17 +50,9 @@ Install through **Settings → Mods → Mod sources**:
 Burrow Theater is distributed under the [Burrow Sustainable Use License](LICENSE).
 
 
-### Generation prompt limits and recovery
+### Shared conversation context and recovery
 
-The assembled SOUL, player profile, cast, and transcript must fit Core's
-100,000-UTF-16-unit generation prompt limit. Theater rejects an oversized new
-turn with `generation_prompt_limit` (HTTP 413) before saving it; it does not
-silently truncate authored context. Start a new conversation or reduce the
-profile/SOUL context. Existing oversized pending turns settle as failed on
-reconciliation, unlocking conversation deletion and role edits. A later
-cast member's oversized prompt fails the group turn without publishing partial
-replies. Ambiguous admission failures retain the same idempotency key for retry.
-
+New turns use Core's regular provider configuration, context preparation and preservation/compression. Theater adds no narrative/output/lifetime cap. Stable input and cast keys recover ambiguous admissions without duplicating requests. Existing speech and media are imported as genuine Core history with retained originals and idempotent migration. See [migration safety](docs/shared-core-migration.md#stored-state-and-migration-safety) and the UI/Core behavioral acceptance records for exercised comparisons and unverified cases.
 
 ### Canonical reference photos
 

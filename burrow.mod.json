@@ -1,7 +1,7 @@
 {
   "id": "burrow-theater",
   "name": "Theater",
-  "version": "2026.12.08",
+  "version": "2026.12.09",
   "server": "server/index.mjs",
   "ui": {
     "control": "ui/control.js",
@@ -34,5 +34,6 @@
         }
       }
     ]
-  }
+  },
+  "minCoreVersion": "2026.12.08.6"
 }

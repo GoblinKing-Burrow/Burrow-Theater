@@ -56,7 +56,7 @@ The delete button asks for confirmation. A role still referenced by any active o
 ## Limits
 
 - Role name: up to 120 characters.
-- SOUL: up to 48,000 characters.
+- SOUL: no server narrative-length cap; editor and real Core/provider constraints still apply.
 - Both fields must contain text after trimming whitespace.
 - Avatar source and saved-size limits are described above.
 - Reference photo: PNG, JPEG, or WebP; at most 20 MiB, independently saved.

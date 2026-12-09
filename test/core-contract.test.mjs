@@ -1,159 +1,124 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import fs from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { theaterFixture, until } from './helpers/theater-fixture.mjs';
+const coreRoot = path.resolve(process.env.BURROW_CORE_ROOT || new URL('../../backend', import.meta.url).pathname);
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const coreRoot = path.resolve(process.env.BURROW_CORE_ROOT || path.join(root, '..', 'Burrow-Backend'));
-async function memoryStore() {
-  const settings = new Map(), secrets = new Map();
-  return { get: async (name, fallback = null) => settings.has(name) ? settings.get(name) : fallback,
-    set: async (name, value) => (settings.set(name, value), value), delete: async name => settings.delete(name),
-    getSecret: async name => secrets.get(name) ?? null, setSecret: async (name, value) => (value ? secrets.set(name, String(value)) : secrets.delete(name), true),
-    clearSecret: async name => secrets.delete(name), hasSecret: async name => secrets.has(name), close: async () => {} };
-}
-
-test('current Burrow Core discovers and hosts Burrow Theater with durable model jobs', async t => {
-  const [{ discoverMods }, { startModHost }] = await Promise.all([
-    import(pathToFileURL(path.join(coreRoot, 'src/mod-runtime.mjs'))),
-    import(pathToFileURL(path.join(coreRoot, 'src/mod-host.mjs'))),
-  ]);
-  const runtimeRoot = await fs.mkdtemp('/tmp/burrow-theater-contract-');
-  const modsRoot = path.join(runtimeRoot, 'mods');
-  await fs.mkdir(modsRoot, { recursive: true });
-  await fs.cp(root, path.join(modsRoot, 'burrow-theater'), { recursive: true, filter: source => path.basename(source) !== '.git' });
-  // Add a test-only route inside the copied Mod. Probe the actual child context,
-  // not source strings or the parent capability fixture (which may expose more).
-  const copiedServer = path.join(modsRoot, 'burrow-theater', 'server/index.mjs');
-  await fs.rename(copiedServer, `${copiedServer}.original.mjs`);
-  await fs.writeFile(copiedServer, `import { activate as activateTheater } from './index.mjs.original.mjs';
-export async function activate(context) {
-  const cleanup = await activateTheater(context);
-  context.api.get('/test-capabilities', async () => ({ status: 200, body: {
-    galleryPublication: typeof context.forge?.jobs?.publish === 'function'
-  } }));
-  return cleanup;
-}
-`);
-  t.after(() => fs.rm(runtimeRoot, { recursive: true, force: true }));
-  const [mod] = await discoverMods({ runtimeRoot, logger: { warn() {} } });
-  assert.equal(mod.id, 'burrow-theater'); assert.equal(mod.name, 'Theater'); assert.notEqual(mod.status, 'failed', mod.error);
-  assert.deepEqual(Object.keys(mod.ui), ['control', 'settings']);
-  assert.deepEqual(mod.contributions.settings.map(item => item.id), ['profile', 'roles']);
-  assert.deepEqual(mod.contributions.settings.map(item => item.navigation.title), ['Operator profile', 'Roles']);
-  assert.equal(mod.contributions.settings[0].primary.capability, 'settingsUi');
-  assert.equal(mod.contributions.settings[1].primary.capability, 'settingsUi');
-
-  const { canonicalGenerationInput } = await import(pathToFileURL(path.join(coreRoot, 'src/mod-capabilities.mjs')));
-  const generations = [], jobs = new Map(), forgeCalls = [], portraitCalls = [], portraits = new Map();
-  const portraitMetadata = (key, image) => image ? ({ id: image.id, contentUrl: `/api/mod-reference-images/${mod.id}/${encodeURIComponent(key)}/content?id=${image.id}`,
-    mimeType: image.mimeType, fileName: image.fileName, sizeBytes: image.sizeBytes, updatedAt: image.updatedAt }) : null;
-  const host = startModHost({ mod, store: await memoryStore(), logger: { debug() {}, info() {}, warn() {}, error() {} }, capabilities: {
-    listModels: async () => [{ connectionId: 'local', model: 'stheno', provider: 'ollama', reasoningEfforts: ['low', 'high'], supportsTemperature: true, supportsVision: true }],
-    submitGeneration: async input => {
-      canonicalGenerationInput(input);
-      generations.push(input);
-      const existing = [...jobs.values()].find(job => job.idempotencyKey === input.idempotencyKey);
-      if (existing) return { job: existing, replayed: true };
-      const job = { id: `generation-${jobs.size + 1}`, idempotencyKey: input.idempotencyKey, status: 'succeeded', text: 'Welcome to the scene.\n<!-- BURROW_FORGE_IMAGE {"prompt":"A goblin stage"} -->', error: null };
-      jobs.set(job.id, job); return { job, replayed: false };
+test('SERVICE integration: Theater routes + actual Core service/PostgreSQL/provider HTTP, ordered cast, replay and reload',
+  { skip: !process.env.BURROW_POSTGRES_TEST_URL, timeout: 90000 }, async t => {
+    const { persistedSessionChatFixture } = await import(pathToFileURL(path.join(coreRoot, 'tests/helpers/persisted-session-chat.mjs')));
+    const { createModConversationService } = await import(pathToFileURL(path.join(coreRoot, 'src/mod-conversations.mjs')));
+    const { fictionalTranscriptIdentity } = await import(pathToFileURL(path.join(coreRoot, 'src/postgres-mod-conversation-store.mjs')));
+    const fixture = await persistedSessionChatFixture({ modelDelta: prompt => {
+      return { content: 'The emerald gate opens.\n<!-- BURROW_FORGE_IMAGE {"prompt":"Emerald gate"} -->' };
+    } });
+    const service = createModConversationService({ store: fixture.stores.modConversations, conversations: fixture.conversations,
+      models: fixture.stores.models, runtimeRoot: fixture.root });
+    t.after(async () => { await service.close(); await fixture.close(); });
+    const { connectionId, model } = await fixture.stores.models.modelSelection('a');
+    const selection = { connectionId, model };
+    const fallback = (await service.request('burrow-theater',{operation:'create',idempotencyKey:'theater-legacy',...selection,instructions:'Preserved old fallback speech'})).conversation;
+    const settings = new Map([['conversations', [{ id: 'legacy', coreConversationId:fallback.id, migrationVersion:1, roleId: 'house-goblin', ...selection,
+      messages: Array.from({length:60}, (_,i) => ({ id: `old-${i}`, role: i%2 ? 'assistant' : 'user', roleId: i%2 ? 'house-goblin' : 'original-operator', content: `LEGACY-${String(i).padStart(3,'0')}  \n` + 'scene detail '.repeat(i%2 ? 100 : 665), createdAt: new Date(1700000000000+i).toISOString(), attachments: i===1 ? [{name:'legacy.png',type:'image/png',content:'data:image/png;base64,AQID'}] : [] })) }]]]);
+    let importResponseLost = false;
+    const f = await theaterFixture(t, { settings, request: async input => {
+      const result = await service.request('burrow-theater', input);
+      if(input.operation==='import'&&!importResponseLost){importResponseLost=true;throw Error('transport_lost');}
+      return result;
     },
-    readGeneration: async ({ jobId }) => jobs.get(jobId),
-    getForgeImageStatus: async () => ({ available: true }),
-    getForgeReferenceImage: async ({ key }) => (portraitCalls.push(['get', key]), portraitMetadata(key, portraits.get(key))),
-    putForgeReferenceImage: async ({ key, body }) => {
-      portraitCalls.push(['put', key]); const image = { id: `${key}-${portraits.size + 1}`, mimeType: 'image/png', fileName: body.fileName, sizeBytes: 24, updatedAt: '2026-10-21T00:00:00Z' };
-      portraits.set(key, image); return portraitMetadata(key, image);
-    },
-    removeForgeReferenceImage: async ({ key }) => (portraitCalls.push(['remove', key]), portraits.delete(key), null),
-    createForgeImage: async input => (forgeCalls.push(['create', input]), { job: { id: 'job-1', kind: 'image', status: 'queued', artifacts: [], error: null, createdAt: '2026-10-21T00:00:00Z', updatedAt: '2026-10-21T00:00:00Z' }, replayed: false }),
-    publishForgeImageJob: async input => (forgeCalls.push(['publish', input]), { jobId: input.jobId, published: true }),
-    readForgeImageJob: async input => (forgeCalls.push(['read', input]), { id: input.jobId, kind: 'image', status: 'succeeded', artifacts: [{ id: 'artifact-1', previewUrl: '/api/forge/jobs/job-1/artifacts/artifact-1' }], error: null, createdAt: '2026-10-21T00:00:00Z', updatedAt: '2026-10-21T00:01:00Z' }),
-  } });
-  t.after(() => host.close());
-  const activation = await host.activated;
-  assert.equal(activation.tools.length, 0);
-  assert.equal(activation.map(entry => `${entry.method} ${entry.path}`)[0], 'GET /bootstrap');
-  const invoke = async (method, routePath, body, params = {}) => {
-    const entry = activation.find(item => item.method === method && item.path === routePath);
-    assert.ok(entry, `${method} ${routePath}`);
-    return host.invoke(entry.routeId, { auth: { enabled: false, authenticated: false }, body, query: {}, params, headers: {}, method, path: routePath });
-  };
-  const bootstrap = await invoke('GET', '/bootstrap', null);
-  assert.equal(bootstrap.body.ok, true); assert.equal(bootstrap.body.models[0].model, 'stheno');
-  const role = await invoke('POST', '/roles', { name: 'Mara', soul: '# SOUL\nA librarian.', allowForgeImages: true });
-  const house = bootstrap.body.roles[0];
-  await invoke('PUT', '/roles/:id', { allowForgeImages: true }, { id: house.id });
-  const upload = { fileName: 'portrait.png', content: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB' };
-  const missingRole = await invoke('GET', '/roles/:id/reference-image', {}, { id: 'missing' });
-  assert.equal(missingRole.status, 404);
-  const operatorImage = await invoke('PUT', '/operator-profile/reference-image', upload);
-  const roleImage = await invoke('PUT', '/roles/:id/reference-image', upload, { id: role.body.role.id });
-  assert.equal(operatorImage.status, 200, JSON.stringify(operatorImage.body));
-  assert.equal(roleImage.status, 200, JSON.stringify(roleImage.body));
-  assert.equal((await invoke('GET', '/roles/:id/reference-image', {}, { id: role.body.role.id })).body.referenceImage.id, roleImage.body.referenceImage.id);
-  assert.deepEqual(portraitCalls.filter(([verb]) => verb === 'put').map(([, key]) => key), ['operator-profile', `role:${role.body.role.id}`]);
-  const created = await invoke('POST', '/conversations', { roleIds: ['house-goblin', role.body.role.id], connectionId: 'local', model: 'stheno', effort: 'high', temperature: 0.7 });
-  const id = created.body.conversation.id;
-  const accepted = await invoke('POST', '/conversations/:id/turn', { content: 'Welcome everyone' }, { id });
-  assert.equal(accepted.status, 202); assert.equal(accepted.body.conversation.messages.at(-1).type, 'text_generation');
-  assert.equal(JSON.stringify(accepted.body).includes(operatorImage.body.referenceImage.id), false);
-  assert.equal((await invoke('DELETE', '/operator-profile/reference-image', {}, {})).status, 409);
-  let turn = accepted;
-  for (let index = 0; index < 4 && turn.body.conversation.messages.some(message => message.type === 'text_generation' && message.status === 'pending'); index += 1) {
-    turn = await invoke('POST', '/conversations/:id/generation/reconcile', {}, { id });
-  }
-  assert.deepEqual(turn.body.conversation.messages.map(message => message.role), ['user', 'assistant', 'assistant', 'assistant', 'assistant']);
-  assert.equal(generations.length, 2);
-  for (const input of generations) { assert.equal(input.effort, 'high'); assert.equal(input.temperature, 0.7); }
-  assert.match(generations[1].prompt, /The House Goblin:\nWelcome to the scene/);
-  const images = turn.body.conversation.messages.filter(message => message.type === 'forge_image');
-  assert.equal(images.length, 2); assert.equal(images[0].jobId, null); assert.equal(forgeCalls.length, 0);
-  assert.deepEqual(images.map(image => image.referenceImages), [undefined, undefined]);
-  assert.match(generations[1].prompt, /canonical appearances/);
-  const inlineImage = { name: 'stage.png', type: 'image/png', size: 3, encoding: 'base64', content: 'data:image/png;base64,YWJj' };
-  const imageTurn = await invoke('POST', '/conversations/:id/turn', { content: '', attachments: [inlineImage] }, { id });
-  assert.equal(imageTurn.status, 202); assert.deepEqual(imageTurn.body.conversation.messages.find(message => message.role === 'user' && message.attachments)?.attachments, [inlineImage]);
-  let imageResult = imageTurn;
-  for (let index = 0; index < 4 && imageResult.body.conversation.messages.some(message => message.type === 'text_generation' && message.status === 'pending'); index += 1) imageResult = await invoke('POST', '/conversations/:id/generation/reconcile', {}, { id });
-  assert.deepEqual(generations.slice(-2).map(input => input.attachments), [[inlineImage], [inlineImage]]);
-  assert.match(generations.at(-1).prompt, /Image 1: stage.png/);
-  const enqueued = await invoke('POST', '/conversations/:id/forge/reconcile', {}, { id });
-  const references = [
-    { key: `role:${role.body.role.id}`, id: roleImage.body.referenceImage.id, name: 'Mara' },
-    { key: 'operator-profile', id: operatorImage.body.referenceImage.id, name: bootstrap.body.operator.name },
-  ];
-  assert.deepEqual(forgeCalls.filter(([verb]) => verb === 'create').slice(0, 2).map(([, input]) => input.referenceImages), [references, references]);
-  const queued = enqueued.body.conversation.messages.find(message => message.id === images[0].id);
-  assert.equal(queued.jobId, 'job-1'); assert.equal(queued.status, 'pending');
-  const reconciled = await invoke('POST', '/conversations/:id/forge/reconcile', {}, { id });
-  const completed = reconciled.body.conversation.messages.find(message => message.id === images[0].id);
-  // Older Core hosts do not expose Gallery publication; Theater deliberately
-  // keeps completed images usable there. Assert publication only when the
-  // real host provides that capability, rather than assuming a fixture injects it.
-  const capabilityProbe = await invoke('GET', '/test-capabilities', null);
-  assert.equal(capabilityProbe.status, 200);
-  const supportsGalleryPublication = capabilityProbe.body.galleryPublication;
-  assert.equal(typeof supportsGalleryPublication, 'boolean');
-  assert.equal(completed.galleryPublished === true, supportsGalleryPublication);
-  assert.equal(forgeCalls.filter(([verb]) => verb === 'publish').length, supportsGalleryPublication ? 4 : 0);
-  assert.equal(completed.status, 'completed'); assert.equal(completed.previewUrl, '/api/forge/jobs/job-1/artifacts/artifact-1');
-  const later = await invoke('POST', '/conversations/:id/turn', { content: 'Remember the picture?' }, { id });
-  assert.equal(later.status, 202);
-  let laterResult = later;
-  for (let index = 0; index < 4 && laterResult.body.conversation.messages.some(message => message.type === 'text_generation' && message.status === 'pending'); index += 1) laterResult = await invoke('POST', '/conversations/:id/generation/reconcile', {}, { id });
-  assert.deepEqual(generations.slice(-2).map(input => input.attachments), [[inlineImage], [inlineImage]]);
-  const invalidBefore = (await invoke('GET', '/bootstrap', null)).body.conversations.find(item => item.id === id).messages;
-  const invalid = await invoke('POST', '/conversations/:id/turn', { content: '', attachments: [{ ...inlineImage, content: 'https://example.test/image.png' }] }, { id });
-  assert.equal(invalid.status, 400);
-  assert.deepEqual((await invoke('GET', '/bootstrap', null)).body.conversations.find(item => item.id === id).messages, invalidBefore);
-  // Settle the Forge work requested by the additional image-history turn.
-  await invoke('POST', '/conversations/:id/forge/reconcile', {}, { id });
-  await invoke('POST', '/conversations/:id/forge/reconcile', {}, { id });
-  assert.equal((await invoke('DELETE', '/conversations/:id', {}, { id })).status, 200);
-  assert.equal((await invoke('DELETE', '/roles/:id/reference-image', {}, { id: role.body.role.id })).body.referenceImage, null);
-  assert.equal((await invoke('DELETE', '/operator-profile/reference-image', {})).body.referenceImage, null);
-  assert.equal((await invoke('DELETE', '/roles/:id', {}, { id: role.body.role.id })).status, 200);
-  assert.equal(portraits.size, 0);
-});
+      models: [{ ...selection, supportsTemperature: true, reasoningEfforts: ['low', 'high'] }] });
+    const legacy = await until(() => settings.get('conversations')[0].migrationVersion===2 && settings.get('conversations')[0]);
+    assert.notEqual(legacy.coreConversationId,fallback.id);
+    assert.equal((await service.request('burrow-theater', { operation: 'read', conversationId: legacy.coreConversationId })).conversation.instructions.includes('LEGACY-'), false);
+    const imported = (await service.request('burrow-theater', { operation: 'importedHistory', conversationId: legacy.coreConversationId, limit:100 })).items;
+    assert.equal(imported.length,60);
+    for (let i=0;i<60;i++) {
+      const original = settings.get('conversations')[0].messages[i];
+      for (const key of ['content','createdAt','role']) assert.equal(imported[i][key],original[key]);
+      assert.equal(imported[i].speakerId,original.roleId);
+    }
+    const reopened = await service.request('burrow-theater',{operation:'attachment',conversationId:legacy.coreConversationId,inputId:imported[1].id,attachmentId:imported[1].attachments[0].id});
+    assert.ok(JSON.stringify(reopened).includes('AQID'));
+    assert.equal(fixture.prompts.length,0);
+    const connection = await fixture.stores.models.get(connectionId);
+    await fixture.stores.models.save({id:connection.id,provider:connection.provider,apiType:connection.apiType,baseUrl:connection.baseUrl,models:[{id:model,selected:true,contextWindow:64000,outputTokens:2000}]});
+    const continuation = await f.invoke('POST','/conversations/:id/turn',{content:'Continue.',idempotencyKey:'legacy-continue'},legacy.id);
+    assert.equal(continuation.status,202,JSON.stringify(continuation.body));
+    await until(async()=> (await service.request('burrow-theater',{operation:'status',conversationId:legacy.coreConversationId,turnId:continuation.body.turns[0].id})).turn.status === 'succeeded');
+    const compressed = await fixture.conversations.sessionSnapshot(fictionalTranscriptIdentity('burrow-theater',legacy.coreConversationId));
+    assert.ok(compressed.entries.some(e=>e.metadata?.compressionSummary?.sourceEntryIds.includes(imported[0].id)));
+    assert.ok((await service.request('burrow-theater',{operation:'recall',conversationId:legacy.coreConversationId,query:'LEGACY-000'})).count>0);
+    assert.equal((await service.request('burrow-theater',{operation:'inputs',conversationId:legacy.coreConversationId,limit:100})).items.length,31);
+    assert.equal((await service.request('burrow-theater',{operation:'history',conversationId:legacy.coreConversationId})).items.length,1);
+    await fixture.stores.models.save({id:connection.id,provider:connection.provider,apiType:connection.apiType,baseUrl:connection.baseUrl,models:connection.models});
+    fixture.prompts.length=0;
+    await f.invoke('GET','/bootstrap');
+    const edited = await f.invoke('PUT', '/roles/:id', { soul: 'FIRST CHARACTER: a goblin keeper.', allowForgeImages: true }, 'house-goblin');
+    assert.equal(edited.status,200,JSON.stringify(edited.body));
+    const second = (await f.invoke('POST', '/roles', { name: 'Witness', soul: 'SECOND CHARACTER: speak as the witness.' })).body.role;
+    const made = await f.invoke('POST', '/conversations', { roleIds: ['house-goblin', second.id], ...selection, effort: 'low', temperature: 0.6 });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const c = made.body.conversation;
+    const send = () => f.invoke('POST', '/conversations/:id/turn', { content: 'Open the gate once.', attachments: [{ name: 'key.txt', type: 'text/plain', content: 'The key is emerald.' }], idempotencyKey: 'operator-once' }, c.id);
+    const accepted = await send(); assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
+    assert.deepEqual((await send()).body.turns, accepted.body.turns);
+    const input = (await service.request('burrow-theater',{operation:'inputs',conversationId:c.coreConversationId})).items[0];
+    assert.equal((await service.request('burrow-theater', { operation: 'attachment', conversationId: c.coreConversationId, inputId: input.id, attachmentId: input.attachments[0].id })).attachment.text, 'The key is emerald.');
+    assert.deepEqual(accepted.body.turns.map(turn=>turn.speakerId), ['house-goblin',second.id]);
+    await until(async () => (await service.request('burrow-theater', { operation: 'status', conversationId: c.coreConversationId, turnId: accepted.body.turns[1].id })).turn.status === 'succeeded');
+    await f.invoke('GET','/bootstrap');
+    await until(() => f.published.length === 1);
+    assert.equal(fixture.prompts.length, 2);
+    assert.ok(JSON.stringify(fixture.prompts[0]).includes('FIRST CHARACTER')); assert.ok(JSON.stringify(fixture.prompts[1]).includes('SECOND CHARACTER'));
+    assert.ok(fixture.prompts.every(prompt => !prompt.tools?.length));
+    const transcript = await fixture.conversations.sessionSnapshot(fictionalTranscriptIdentity('burrow-theater', c.coreConversationId));
+    assert.equal(transcript.entries.filter(entry => entry.role === 'user').length, 1);
+    assert.equal(transcript.entries.filter(entry => entry.role === 'assistant').length, 2);
+    await f.stop();
+    const reload = await theaterFixture(t, { settings, request: input => service.request('burrow-theater', input), models: [{ ...selection }] });
+    const loaded = (await reload.invoke('GET', '/bootstrap')).body.conversations.find(item => item.id === c.id);
+    assert.equal(loaded.coreConversationId, c.coreConversationId);
+    assert.equal((await service.request('burrow-theater', { operation: 'history', conversationId: c.coreConversationId })).items.length, 2);
+    assert.equal((await reload.invoke('DELETE', '/conversations/:id', {}, c.id)).status, 200);
+    await assert.rejects(service.request('burrow-theater', { operation: 'read', conversationId: c.coreConversationId }), /not_found/);
+    await reload.stop();
+    await t.test('actual hosted child IPC calls the same Core service', async () => {
+      const { discoverMods } = await import(pathToFileURL(path.join(coreRoot, 'src/mod-runtime.mjs')));
+      const { startModHost } = await import(pathToFileURL(path.join(coreRoot, 'src/mod-host.mjs')));
+      const theaterRoot = new URL('..', import.meta.url).pathname;
+      const destination = path.join(fixture.root, 'mods', 'burrow-theater');
+      await fs.mkdir(destination, { recursive: true });
+      for (const name of ['server', 'ui', 'burrow.mod.json']) await fs.cp(path.join(theaterRoot, name), path.join(destination, name), { recursive: true });
+      const [mod] = await discoverMods({ runtimeRoot: fixture.root, logger: { warn() {} } });
+      assert.equal(mod.id, 'burrow-theater'); assert.notEqual(mod.status, 'failed', mod.error);
+      const storage = new Map();
+      const host = startModHost({ mod, store: {
+        get: async (key, fallback) => storage.has(key) ? storage.get(key) : fallback,
+        set: async (key, value) => storage.set(key, value), delete: async key => storage.delete(key),
+        getSecret: async () => null, hasSecret: async () => false, close: async () => {},
+      }, logger: { debug() {}, info() {}, warn() {}, error() {} }, capabilities: {
+        listModels: async () => [{ ...selection }],
+        requestModConversationV1: input => service.request('burrow-theater', input),
+      } });
+      try {
+        const activation = await host.activated; assert.equal(activation.tools.length, 0);
+        const invoke = async (method, routePath, body, params = {}) => {
+          const entry = activation.find(item => item.method === method && item.path === routePath);
+          assert.ok(entry, routePath);
+          return host.invoke(entry.routeId, { auth: { enabled: false }, body, params, query: {}, headers: {}, method, path: routePath });
+        };
+        const created = await invoke('POST', '/conversations', { roleIds: ['house-goblin'], ...selection });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        const scene = created.body.conversation;
+        const body = { content: 'Hosted scene.', idempotencyKey: 'hosted-once' };
+        const result = await invoke('POST', '/conversations/:id/turn', body, { id: scene.id });
+        assert.equal(result.status, 202, JSON.stringify(result.body));
+        assert.deepEqual((await invoke('POST', '/conversations/:id/turn', body, { id: scene.id })).body.turns, result.body.turns);
+        await until(async () => (await service.request('burrow-theater', { operation: 'status', conversationId: scene.coreConversationId, turnId: result.body.turns[0].id })).turn.status === 'succeeded');
+        assert.equal((await invoke('GET', '/bootstrap')).body.conversations[0].coreConversationId, scene.coreConversationId);
+      } finally { await host.close(); }
+    });
+    assert.deepEqual((await fixture.stores.agents.list()).map(agent => agent.id), ['a']);
+  });

@@ -20,27 +20,13 @@ The selected model has not advertised support for that control. This is expected
 
 ## A reply failed or the conversation changed
 
-Group assistant replies are published together only after all roles succeed. If an accepted generation later fails, the saved operator message and failed-generation card remain. A failure of the initial send request instead restores the composer text when it is empty. Reopen the conversation and inspect saved state before resending an uncertain request. For a pending card, return to that conversation to resume reconciliation and check Core’s durable generation support; there is no dedicated retry/cancel control.
+Shared Core attempts settle independently; earlier successful cast replies remain visible after a later failure. Inspect Core history/snapshot/status before resending an uncertain input, and reuse the same idempotency key for transport retries. The server worker progresses without an open view. Explicit retry/cancel behavior belongs to shared Core chat.
 
 The generic `internal_error` response deliberately does not include the internal exception. Theater logs server errors as **Burrow Theater request failed**. Image reconciliation warnings use **Burrow Theater could not reconcile Forge image job**. Consult the host’s available logs; this mod does not supply a dedicated log viewer.
 
 ## Conversation limits
 
-This snapshot limits the transcript to 400 stored messages. That is not 400 operator turns.
-
-Before generating, Theater reserves room for your message and one reply per role. It reserves one additional image message for each role allowed to use Forge, even if that role ends up producing no image. It rejects a turn that cannot fit as a whole.
-
-Other validated limits:
-
-- Assembled prompt: 100,000 UTF-16 code units (including SOUL/profile, instructions and transcript), reported as `generation_prompt_limit` (HTTP 413).
-- Operator message: 24,000 characters.
-- Generated text response: 24,000 characters per role.
-- Image prompt: 4,000 characters.
-- Default text output budget: 1,200 tokens per role; the API accepts 1–8,192. The current composer does not expose that budget.
-
-String-length limits use JavaScript UTF-16 units; some symbols take two units. An oversized first prompt is rejected before saving a turn. For an already pending legacy/later-role turn, deterministic prompt or Core input-limit errors settle it as failed so the conversation and role controls can unlock; ambiguous submission errors retain the same request identity for reconciliation. The active view retries reconciliation after transient failures.
-
-The provider’s own context window and limits still apply. Theater does not summarize a long transcript automatically.
+The server adds no text, output or conversation-lifetime cap. Shared Core owns model budgets, artifact validation, context preservation/compression and explicit capacity failures. Legacy speech/media is imported once as genuine transcript entries and participates in shared compression and original recall. Pending legacy paid jobs settle before migration; unresolved prototype continuations fail explicitly rather than hiding newer speech. See [migration safety and recovery](../shared-core-migration.md).
 
 ## Deleting an in-use role
 
@@ -52,7 +38,7 @@ There is no conversation file export, branching, regenerate button, or message e
 
 ## Data handling
 
-Roles, conversations and the Theater-specific operator profile live in Theater’s Core-managed settings namespace. They are distinct from agent sessions and Brains, but there is no Theater-specific encryption or per-conversation isolation policy in this implementation.
+Roles, scene metadata, preserved legacy records, Forge cards and the Theater-specific operator profile live in Theater’s Core-managed settings namespace. New transcript authority is the shared Core conversation store. They are distinct from agent sessions and Brains, but there is no Theater-specific encryption or per-conversation isolation policy in this implementation.
 
 Selected providers receive conversation text for generation. Forge receives requested image prompts and any saved cast reference photos selected for the turn; the configured image provider receives those image inputs. Reference-photo bytes are Core-owned and served through authenticated media access, separately from display avatars. They are not supplied to the role text model. Treat model/provider selection and access to the Burrow installation as part of your data-handling decision.
 
@@ -66,6 +52,6 @@ The API accepts an empty avatar, short plain-text fallback (up to 16 UTF-16 unit
 
 Use the separate **Reference photo** control, not **Avatar**. Save a new role before adding its photo. PNG, JPEG and WebP are supported up to 20 MiB; GIF, SVG and remote URLs are not accepted. Photos save independently of role/profile text and avatar drafts. **Retry** after a preview failure reloads the saved preview rather than uploading again.
 
-Wait for pending work to finish before edits: a role photo is protected while a conversation using that role has pending text or images, and the player photo is protected while any conversation has pending work. If reference-photo support is unavailable, update to compatible Core and Theater versions; ordinary text-only conversations still work on older Core.
+Wait for pending work to finish before edits: a role photo is protected while a conversation using that role has pending text or images, and the player photo is protected while any conversation has pending work. If reference-photo support is unavailable, update to compatible Core and Theater versions; this shared-chat implementation requires the Core version declared by the installed Theater package.
 
 Forge must support reference-image generation for the selected model. A missing, replaced or invalid saved reference or an unsupported model fails the illustration visibly without silently substituting an identity. Existing failed image cards have no dedicated retry button; correct the configuration/photo before requesting a new illustration. A transient Core reference read failure before turn admission rejects that submission rather than treating the cast as having no photos. Check the error and retry after service recovers.

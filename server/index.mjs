@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 
 const FICTION_BOUNDARY = 'This is a fictional roleplay conversation. Remain within the fiction and never claim to have used tools, accessed systems, or completed real-world actions. Do not introduce operational agent work, tool calls, workspace context, task state, or runtime proof behavior.';
 const IMAGE_DIRECTIVE = Object.freeze({
@@ -6,8 +6,7 @@ const IMAGE_DIRECTIVE = Object.freeze({
   close: ' -->',
   prompt: `# Optional image direction\nYou may request one image for your reply. This is not a tool call. If an image would genuinely add to the scene, append exactly one directive on its own final line using this exact form:\n<!-- BURROW_FORGE_IMAGE {\"prompt\":\"A complete standalone image prompt\"} -->\nThe JSON must contain only the string key \"prompt\". Do not mention the directive or image generation in your prose. Omit it entirely when an image would not help.`
 });
-const MAX = Object.freeze({ name: 120, soul: 48000, profile: 24000, message: 24000, imagePrompt: 4000, transcript: 400, outputTokens: 8192, prompt: 100000 });
-const IMAGE_INPUT_MAX_CHARS = 30_000_000;
+const MAX = Object.freeze({ name: 120, soul: Infinity, profile: Infinity, message: Infinity, imagePrompt: Infinity, transcript: Infinity, outputTokens: Infinity, prompt: Infinity });
 const DEFAULT_ROLE = Object.freeze({
   id: 'house-goblin',
   name: 'The House Goblin',
@@ -43,6 +42,8 @@ function errorResponse(error, logger) {
   const code = error instanceof Error ? error.message : 'unknown';
   // Core capability errors cross the Mod host as codes without HTTP status.
   const coreStatus = {
+    mod_conversation_import_conflict: 409, mod_conversation_idempotency_conflict: 409, mod_conversation_not_found: 404,
+    mod_conversation_generation_stale: 409, mod_conversation_input_stopped: 409,
     agent_reference_image_invalid: 400, agent_reference_image_too_large: 413,
     mod_reference_image_invalid: 400, mod_capability_input_invalid: 400,
     mod_capability_unavailable: 503,
@@ -54,20 +55,16 @@ function errorResponse(error, logger) {
 }
 function now() { return new Date().toISOString(); }
 function clone(value) { return structuredClone(value); }
-function validateImageAttachments(value) {
+function validateAttachments(value) {
   if (value === undefined) return [];
   if (!Array.isArray(value)) fail('attachments_invalid');
-  return value.map((item) => {
-    if (!plain(item) || Object.keys(item).some((key) => !['name', 'type', 'size', 'encoding', 'content'].includes(key)) ||
-      typeof item.name !== 'string' || !item.name.trim() || typeof item.type !== 'string' ||
-      !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(item.type.toLowerCase()) ||
-      item.encoding !== 'base64' || !Number.isSafeInteger(item.size) || item.size < 0 || typeof item.content !== 'string' ||
-      item.content.length > IMAGE_INPUT_MAX_CHARS) fail('attachments_invalid');
-    const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(item.content);
-    if (!match || match[1] !== item.type.toLowerCase() || match[2].length % 4 !== 0) fail('attachments_invalid');
-    const bytes = Buffer.from(match[2], 'base64');
-    if (!bytes.length || bytes.toString('base64') !== match[2] || bytes.length !== item.size) fail('attachments_invalid');
-    return { name: item.name.trim(), type: match[1], size: item.size, encoding: 'base64', content: item.content };
+  return value.map(item => {
+    if (!plain(item) || Object.keys(item).some(key => !['name', 'type', 'mimeType', 'size', 'encoding', 'content'].includes(key)) ||
+        typeof item.content !== 'string' || !item.content ||
+        ['name', 'type', 'mimeType', 'encoding'].some(key => item[key] !== undefined && typeof item[key] !== 'string') ||
+        (item.size != null && (!Number.isSafeInteger(item.size) || item.size < 0))) fail('attachments_invalid');
+    // Core's ordinary chat normalizer validates media and persists stable artifacts.
+    return clone(item);
   });
 }
 const REFERENCE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
@@ -110,13 +107,14 @@ function normalizeConversation(conversation) {
       message.role === 'assistant' && !message.roleId ? { ...message, roleId: conversation.roleId || roleIds[0] } : message) };
 }
 function publicConversation(conversation) {
-  return { ...conversation, messages: (conversation.messages || []).map(({ generationRequest, turnSnapshot, referenceImages, ...message }) => message) };
+  const { coreTurns, coreCreateRequest, coreConfigPending, coreAttemptCursor, coreMigrationIntent, ...visible } = conversation;
+  return { ...visible, messages: (conversation.messages || []).filter(message => message.type === 'forge_image').map(({ generationRequest, turnSnapshot, referenceImages, ...message }) => ({ ...message, ...(message.coreTurnId ? { afterTurnId: message.coreTurnId } : {}) })) };
 }
 function generationPending(conversation) {
   return conversation.messages.some((message) => message.type === 'text_generation' && message.status === 'pending');
 }
 function workPending(conversation) {
-  return conversation.messages.some((message) => ['text_generation', 'forge_image'].includes(message.type) && message.status === 'pending');
+  return (conversation.coreTurns || []).some(batch => !batch.admissionError && (!batch.admitted || batch.cast.some(member => !member.settled))) || conversation.messages.some((message) => ['text_generation', 'forge_image'].includes(message.type) && message.status === 'pending');
 }
 function validateOperatorProfile(body, existing = {}) {
   if (!plain(body) || Object.keys(body).some((key) => !['name', 'profile', 'avatar'].includes(key))) fail('operator_profile_invalid');
@@ -242,6 +240,7 @@ export async function activate(context) {
       // Missing/deleted output cannot be repaired by retrying or regenerating.
       if (['forge_job_not_found', 'forge_gallery_image_unavailable'].includes(error?.message)) image.galleryError = error.message;
       context.logger.warn('Burrow Theater could not publish Forge image to Gallery', { conversationId, messageId: image.id, error: error instanceof Error ? error.message : 'unknown' });
+      return error;
     }
   };
   const referenceStore = () => {
@@ -254,8 +253,10 @@ export async function activate(context) {
     if (!(await readRoles()).some((role) => role.id === roleId)) fail('role_not_found', 404);
   };
   const assertReferenceEditAllowed = async (roleId = null) => {
-    if ((await readConversations()).some((conversation) => workPending(conversation) &&
-      (roleId === null || conversation.roleIds.includes(roleId)))) fail('conversation_turn_in_progress', 409);
+    for (const conversation of await readConversations()) {
+      if ((roleId === null || conversation.roleIds.includes(roleId)) &&
+          (workPending(conversation) || await coreBusy(conversation))) fail('conversation_turn_in_progress', 409);
+    }
   };
   const castReferences = async (roles, operatorProfile) => {
     // An older Core has no reference capability. Text-only Theater remains usable.
@@ -288,7 +289,159 @@ export async function activate(context) {
     }
     return { name: await coreOperatorIdentity(), profile: '', avatar: '' };
   };
-  const route = (handler) => async (request) => { try { requireOperator(request); return await handler(request); } catch (error) { return errorResponse(error, context.logger); } };
+  const core = (input) => {
+    if (typeof context.conversations?.v1?.request !== 'function') fail('shared_conversations_unavailable', 503);
+    return context.conversations.v1.request(input);
+  };
+  const canonical = value => Array.isArray(value) ? value.map(canonical) : plain(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+  const inputDigest = (content, attachments) => createHash('sha256').update(JSON.stringify(canonical({ content, attachments }))).digest('hex');
+  const keyFor = (prefix, value) => `${prefix}-${createHash('sha256').update(value).digest('hex')}`;
+  const coreConfig = async (conversation) => {
+    const model = (await context.models.list()).find(item => item.connectionId === conversation.connectionId && item.model === conversation.model);
+    return { connectionId: conversation.connectionId, model: conversation.model,
+      reasoningEffort: conversation.effort ?? model?.defaultReasoningEffort ?? 'off',
+      temperature: conversation.temperature ?? model?.defaultTemperature ?? 0.2 };
+  };
+  const applyCoreConfig = async (conversation) => {
+    if (!conversation.coreConfigPending) return;
+    await core({ operation: 'update', conversationId: conversation.coreConversationId, ...conversation.coreConfigPending });
+    delete conversation.coreConfigPending;
+  };
+  const ensureCore = async (conversation) => {
+    if (conversation.deletionPending || (conversation.coreConversationId && conversation.migrationVersion === 2)) return;
+    if (generationPending(conversation)) { conversation.migrationError = 'legacy_generation_pending'; return; }
+    // A fallback with live admissions needs explicit resolution: rebinding would hide paid speech.
+    if (conversation.coreConversationId && conversation.coreTurns?.length) fail('legacy_core_continuation_requires_resolution', 409);
+    if (!conversation.coreMigrationIntent) {
+      const entries = conversation.messages.filter(message => message.type !== 'forge_image' &&
+        message.type !== 'text_generation' && ['user', 'assistant'].includes(message.role)).map(message => ({
+          sourceId: message.id, role: message.role, content: message.content, createdAt: message.createdAt,
+          ...(message.speakerId || message.roleId ? { speakerId: message.speakerId || message.roleId } : {}),
+          attachments: clone(message.attachments || [])
+        }));
+      conversation.coreMigrationIntent = {
+        create: { operation: 'create', idempotencyKey: keyFor('theater-import-v2', conversation.id),
+          ...await coreConfig(conversation), instructions: FICTION_BOUNDARY },
+        import: { operation: 'import', idempotencyKey: 'theater-transcript-v2', entries },
+        previousConversationId: conversation.coreConversationId || null
+      };
+      const all = await readConversations();
+      const index = all.findIndex(item => item.id === conversation.id);
+      if (index >= 0) { all[index] = conversation; await saveConversations(all); }
+    }
+    const intent = conversation.coreMigrationIntent;
+    const result = await core(intent.create);
+    await core({ ...intent.import, conversationId: result.conversation.id });
+    const importedIds = new Map();
+    let cursor = '0';
+    for (;;) {
+      const page = await core({ operation: 'importedHistory', conversationId: result.conversation.id, cursor, limit: 100 });
+      for (const entry of page.items) importedIds.set(entry.sourceId, entry.id);
+      if (!page.hasMore) break;
+      cursor = page.nextCursor;
+    }
+    let originatingAnswer = null;
+    for (const message of conversation.messages) {
+      if (message.role === 'assistant' && importedIds.has(message.id)) originatingAnswer = importedIds.get(message.id);
+      if (message.type === 'forge_image' && !message.coreTurnId && originatingAnswer) message.coreTurnId = originatingAnswer;
+    }
+    // Bind only after a durable import receipt (or exact replay). Keep the intent for crash replay.
+    conversation.coreConversationId = result.conversation.id;
+    conversation.migrationVersion = 2;
+    conversation.migrationMode = 'transcript-import';
+    delete conversation.migrationError;
+  };
+  const speakerInstructions = (role, conversation, roles, operatorProfile, referenceImages) =>
+    buildPrompt(role, { ...conversation, messages: [] }, roles, operatorProfile, referenceImages);
+  const resumeAdmissions = async (conversation) => {
+    await applyCoreConfig(conversation);
+    for (const batch of conversation.coreTurns || []) {
+      if (batch.admitted || batch.admissionError) continue;
+      let input;
+      try {
+        ({ input } = await core({ operation: 'admit', conversationId: conversation.coreConversationId,
+          idempotencyKey: batch.key, message: batch.content, attachments: batch.coreAttachments || batch.attachments }));
+      } catch (error) {
+        if (error.message === 'mod_capability_input_invalid') batch.admissionError = error.message;
+        throw error;
+      }
+      batch.inputId = input.id;
+      for (let index = 0; index < batch.cast.length; index++) {
+        const member = batch.cast[index];
+        try {
+          const { turn } = await core({ operation: 'attempt', conversationId: conversation.coreConversationId,
+            idempotencyKey: keyFor('cast', `${batch.key}:${index}`), inputId: input.id,
+            speakerId: member.id, instructions: member.instructions });
+          member.turnId = turn.id;
+        } catch (error) {
+          if (!['mod_conversation_generation_stale', 'mod_conversation_input_stopped'].includes(error.message)) throw error;
+          // /new archived or /stop fenced this input before cast admission finished.
+          // Keep historical receipt IDs, but never resume the remaining cast.
+          batch.admissionError = error.message;
+          break;
+        }
+      }
+      batch.admitted = !batch.admissionError;
+      // Core owns the transcript. Keep compact replay receipts, not a second text history.
+      delete batch.content; delete batch.attachments; delete batch.coreAttachments;
+      for (const member of batch.cast) delete member.instructions;
+    }
+  };
+  const refreshCore = async (conversation) => {
+    await ensureCore(conversation);
+    if (!conversation.coreConversationId || conversation.deletionPending) return;
+    await resumeAdmissions(conversation);
+    // Core retries are admitted by the shared chat UI. Discover them using the
+    // forward admission cursor so successful retries retain Forge behavior too.
+    for (;;) {
+      const page = await core({ operation: 'turns', conversationId: conversation.coreConversationId,
+        cursor: conversation.coreAttemptCursor || '0', limit: 100 });
+      for (const turn of page.items) {
+        if (!turn.retryOf) continue;
+        const batch = (conversation.coreTurns || []).find(item => item.inputId === turn.inputId);
+        const member = batch?.cast.find(item => item.id === turn.speakerId);
+        if (member && !batch.retries?.some(item => item.turnId === turn.id)) {
+          batch.retries ||= [];
+          batch.retries.push({ ...member, turnId: turn.id, settled: false });
+        }
+      }
+      conversation.coreAttemptCursor = page.nextCursor;
+      if (page.items.length < 100) break;
+    }
+    for (const batch of conversation.coreTurns || []) for (const member of [...batch.cast, ...(batch.retries || [])]) {
+      if (!member.turnId || member.settled) continue;
+      const { turn } = await core({ operation: 'status', conversationId: conversation.coreConversationId, turnId: member.turnId });
+      if (['queued', 'running'].includes(turn.status)) continue;
+      if (turn.status === 'succeeded' && member.allowForgeImages) {
+        const parsed = parseImageDirective(turn.answerText);
+        if (parsed.prompt && !conversation.messages.some(item => item.id === `core-image-${turn.id}`)) {
+          const timestamp = now();
+          conversation.messages.push({ id: `core-image-${turn.id}`, type: 'forge_image', role: 'assistant', coreTurnId: turn.id,
+            roleId: member.id, roleName: member.name, content: '', prompt: parsed.prompt,
+            ...(batch.referenceImages.length ? { referenceImages: batch.referenceImages } : {}),
+            status: 'pending', jobId: null, previewUrl: null, error: null, createdAt: timestamp, updatedAt: timestamp });
+        }
+      }
+      member.settled = true;
+    }
+  };
+  const coreBusy = async (conversation) => {
+    if (!conversation.coreConversationId) return false;
+    const snapshot = await core({ operation: 'snapshot', conversationId: conversation.coreConversationId });
+    return Boolean(snapshot.activeAttempt || snapshot.queue.length);
+  };
+  const deleteScene = async (conversations, index) => {
+    const conversation = conversations[index];
+    conversation.deletionPending = true;
+    await saveConversations(conversations);
+    if (conversation.coreConversationId) {
+      try { await core({ operation: 'delete', conversationId: conversation.coreConversationId }); }
+      catch (error) { if (error.message !== 'mod_conversation_not_found') throw error; }
+    }
+    conversations.splice(index, 1);
+    await saveConversations(conversations);
+  };
+  const route = (handler) => async (request) => { try { requireOperator(request); return await handler(request); } catch (error) { if (request?.scheduledReconciliation) throw error; return errorResponse(error, context.logger); } };
   const validateSelection = async (values, body = {}, existing = {}) => {
     const roles = await readRoles();
     if (values.roleIds.some((roleId) => !roles.some((item) => item.id === roleId))) fail('role_not_found', 404);
@@ -303,14 +456,20 @@ export async function activate(context) {
     return roles;
   };
 
-  context.api.get('/bootstrap', route(async () => {
+  context.api.get('/bootstrap', route(async () => serial(async () => {
+    const conversations = await readConversations();
+    for (const conversation of conversations) {
+      try { await refreshCore(conversation); delete conversation.coreError; }
+      catch (error) { conversation.coreError = error.message; }
+    }
+    await saveConversations(conversations);
     const operatorProfile = await readOperatorProfile();
     const operator = { name: operatorProfile.name, avatar: operatorProfile.avatar };
     let forgeImages = { available: false, reason: 'Forge images are unavailable.' };
     try { forgeImages = await context.forge.images.status(); } catch { /* Optional capability: Theater remains usable without it. */ }
     forgeImages = { ...forgeImages, galleryPublishing: typeof context.forge?.jobs?.publish === 'function' };
-    return response(200, { ok: true, boundary: FICTION_BOUNDARY, operator, operatorProfile, forgeImages, models: await context.models.list(), roles: await readRoles(), conversations: (await readConversations()).map(publicConversation) });
-  }));
+    return response(200, { ok: true, boundary: FICTION_BOUNDARY, operator, operatorProfile, forgeImages, models: await context.models.list(), roles: await readRoles(), conversations: conversations.map(publicConversation) });
+  })));
 
   context.api.put('/operator-profile', route(async ({ body }) => serial(async () => {
     const profile = validateOperatorProfile(body, await readOperatorProfile());
@@ -351,7 +510,7 @@ export async function activate(context) {
   context.api.put('/roles/:id', route(async ({ params, body }) => serial(async () => {
     const roleId = id(params.id); const roles = await readRoles(); const index = roles.findIndex((item) => item.id === roleId);
     if (index < 0) fail('role_not_found', 404);
-    if ((await readConversations()).some((item) => item.roleIds.includes(roleId) && workPending(item))) fail('conversation_turn_in_progress', 409);
+    await assertReferenceEditAllowed(roleId);
     roles[index] = { ...roles[index], ...validateRole(body, roles[index]), updatedAt: now() }; await saveRoles(roles);
     return response(200, { ok: true, role: roles[index] });
   })));
@@ -368,75 +527,90 @@ export async function activate(context) {
 
   context.api.post('/conversations', route(async ({ body }) => serial(async () => {
     const values = validateConversation(body); const roles = await validateSelection(values, body);
-    const role = roles.find((item) => item.id === values.roleId);
     const timestamp = now();
     const selectedRoles = values.roleIds.map((roleId) => roles.find((item) => item.id === roleId));
     const conversation = { id: randomUUID(), ...values, title: values.title || fallbackTitle(selectedRoles, timestamp),
       titleSource: values.title ? 'manual' : 'fallback', archivedAt: null, messages: [], createdAt: timestamp, updatedAt: timestamp };
     const conversations = await readConversations(); conversations.unshift(conversation); await saveConversations(conversations);
+    await ensureCore(conversation); await saveConversations(conversations);
     return response(201, { ok: true, conversation: publicConversation(conversation) });
   })));
   context.api.put('/conversations/:id', route(async ({ params, body }) => serial(async () => {
     const conversationId = id(params.id); const conversations = await readConversations(); const index = conversations.findIndex((item) => item.id === conversationId);
     if (index < 0) fail('conversation_not_found', 404);
     const values = validateConversation(body, conversations[index]);
-    if (workPending(conversations[index])) fail('conversation_turn_in_progress', 409);
+    if ((body.roleId !== undefined || body.roleIds !== undefined || body.archived !== undefined) &&
+        (workPending(conversations[index]) || await coreBusy(conversations[index]))) fail('conversation_turn_in_progress', 409);
     const lifecycleOnly = Object.keys(body).every((key) => ['title', 'archived'].includes(key));
     if (!lifecycleOnly) await validateSelection(values, body, conversations[index]);
     const titleChanged = body.title !== undefined && values.title;
     conversations[index] = { ...conversations[index], ...values, title: values.title || conversations[index].title,
       titleSource: titleChanged ? 'manual' : conversations[index].titleSource, updatedAt: now() };
+    await ensureCore(conversations[index]);
+    if (!lifecycleOnly) {
+      conversations[index].coreConfigPending = await coreConfig(conversations[index]);
+      await saveConversations(conversations);
+      await applyCoreConfig(conversations[index]);
+    }
     await saveConversations(conversations);
     return response(200, { ok: true, conversation: publicConversation(conversations[index]) });
   })));
   context.api.delete('/conversations/:id', route(async ({ params }) => serial(async () => {
     const conversationId = id(params.id); const conversations = await readConversations(); const index = conversations.findIndex((item) => item.id === conversationId);
     if (index < 0) fail('conversation_not_found', 404);
-    if (workPending(conversations[index])) fail('conversation_turn_in_progress', 409);
-    conversations.splice(index, 1); await saveConversations(conversations);
+    if (!conversations[index].deletionPending && (workPending(conversations[index]) || await coreBusy(conversations[index]))) fail('conversation_turn_in_progress', 409);
+    await deleteScene(conversations, index);
     return response(200, { ok: true });
   })));
   context.api.post('/conversations/:id/turn', route(async ({ params, body }) => serial(async () => {
     const conversationId = id(params.id);
-    if (!plain(body) || Object.keys(body).some((key) => !['content', 'attachments', 'maxTokens'].includes(key))) fail('turn_invalid');
-    const attachments = validateImageAttachments(body.attachments);
-    const content = text(body.content, 'message', MAX.message);
-    if (!content && !attachments.length) fail('message_invalid');
-    const maxTokens = body.maxTokens === undefined ? 1200 : body.maxTokens;
-    if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX.outputTokens) fail('max_tokens_invalid');
-    const conversations = await readConversations(); const index = conversations.findIndex((item) => item.id === conversationId);
-    if (index < 0) fail('conversation_not_found', 404);
-    const conversation = clone(conversations[index]);
-    if (conversation.archivedAt) fail('conversation_archived', 409);
-    if (generationPending(conversation)) fail('conversation_turn_in_progress', 409);
-    const roles = await readRoles();
-    const selectedRoles = conversation.roleIds.map((roleId) => roles.find((item) => item.id === roleId));
-    if (selectedRoles.some((role) => !role)) fail('role_not_found', 404);
-    const enabledImageRoles = selectedRoles.filter((role) => role.allowForgeImages === true).length;
-    if (conversation.messages.length + 1 + selectedRoles.length + enabledImageRoles > MAX.transcript) fail('conversation_message_limit', 409);
-    const model = (await context.models.list()).find((item) => item.connectionId === conversation.connectionId && item.model === conversation.model);
-    if (!model) fail('model_not_found', 404);
-    const historicalAttachments = conversation.messages.flatMap((message) => message.attachments || []);
-    if ((historicalAttachments.length || attachments.length) && model.supportsVision !== true) fail('model_vision_not_supported');
-    const controls = generationControls(conversation, model);
-    const operatorProfile = await readOperatorProfile();
-    const referenceImages = await castReferences(selectedRoles, operatorProfile);
-    if (conversation.titleSource === 'fallback' && !conversation.messages.some((message) => message.role === 'user')) {
-      const derived = automaticTitle(content || attachments[0]?.name);
-      if (derived) { conversation.title = derived; conversation.titleSource = 'automatic'; }
+    if (!plain(body) || Object.keys(body).some(key => !['content', 'attachments', 'idempotencyKey'].includes(key))) fail('turn_invalid');
+    if (body.content !== undefined && typeof body.content !== 'string') fail('message_invalid');
+    const content = body.content ?? '';
+    const attachments = validateAttachments(body.attachments);
+    if (!content.trim() && !attachments.length) fail('message_invalid');
+    const key = body.idempotencyKey;
+    if (typeof key !== 'string' || !key.trim() || key.length > 128 || !key.isWellFormed() || key.includes('\0')) fail('idempotency_key_invalid');
+    const conversations = await readConversations();
+    const conversation = conversations.find(item => item.id === conversationId);
+    if (!conversation) fail('conversation_not_found', 404);
+    if (conversation.deletionPending) fail('conversation_deleting', 409);
+    const existing = (conversation.coreTurns || []).find(item => item.key === key);
+    if (existing?.admissionError) throw new Error(existing.admissionError);
+    const digest = inputDigest(content, attachments);
+    if (existing && existing.digest !== digest) fail('mod_conversation_idempotency_conflict', 409);
+    await ensureCore(conversation);
+    if (!conversation.coreConversationId) fail('legacy_generation_pending', 409);
+    if (!existing) {
+      if (conversation.archivedAt) fail('conversation_archived', 409);
+      const roles = await readRoles();
+      const selected = conversation.roleIds.map(roleId => roles.find(role => role.id === roleId));
+      if (selected.some(role => !role)) fail('role_not_found', 404);
+      const model = (await context.models.list()).find(item => item.connectionId === conversation.connectionId && item.model === conversation.model);
+      if (!model) fail('model_not_found', 404);
+      if (attachments.some(item => (item.type || item.mimeType || '').startsWith('image/')) && model.supportsVision !== true) fail('model_vision_not_supported');
+      const operator = await readOperatorProfile();
+      const referenceImages = await castReferences(selected, operator);
+      conversation.coreTurns ||= [];
+      conversation.coreTurns.push({ key, digest, content, attachments, coreAttachments: attachments, referenceImages,
+        cast: selected.map(role => ({ id: role.id, name: role.name, allowForgeImages: role.allowForgeImages,
+          instructions: speakerInstructions(role, conversation, selected, operator, referenceImages) })) });
+      if (conversation.titleSource === 'fallback') { conversation.title = automaticTitle(content || attachments[0]?.name) || conversation.title; conversation.titleSource = 'automatic'; }
+      // Persist immutable admission intent before any ambiguous Core transport call.
+      await saveConversations(conversations);
     }
-    conversation.messages.push({ id: randomUUID(), role: 'user', content, ...(attachments.length ? { attachments: clone(attachments) } : {}), createdAt: now() });
-    const firstRole = selectedRoles[0];
-    const turnSnapshot = { roles: selectedRoles.map(clone), nextRoleIndex: 1, completedMessages: [], connectionId: conversation.connectionId,
-      model: conversation.model, maxTokens, controls: clone(controls), operatorProfile: clone(operatorProfile), referenceImages };
-    conversation.messages.push(generationMessage({ role: firstRole,
-      generationRequest: { connectionId: conversation.connectionId, model: conversation.model,
-        prompt: buildPrompt(firstRole, conversation, selectedRoles, operatorProfile, referenceImages), ...(attachments.length || historicalAttachments.length ? { attachments: [...historicalAttachments, ...attachments] } : {}), maxTokens, ...controls }, turnSnapshot }));
-    conversation.updatedAt = now(); conversations[index] = conversation; await saveConversations(conversations);
-    return response(202, { ok: true, conversation: publicConversation(conversation) });
+    try { await resumeAdmissions(conversation); }
+    catch (error) { await saveConversations(conversations); throw error; }
+    conversation.updatedAt = now();
+    await saveConversations(conversations);
+    const batch = (conversation.coreTurns || []).find(item => item.key === key);
+    if (batch.admissionError) throw new Error(batch.admissionError);
+    return response(202, { ok: true, conversation: publicConversation(conversation), inputId: batch.inputId,
+      turns: batch.cast.map(member => ({ id: member.turnId, speakerId: member.id })), replayed: Boolean(existing) });
   })));
 
-  context.api.post('/conversations/:id/generation/reconcile', route(async ({ params }) => {
+  const reconcileGeneration = route(async ({ params, scheduledReconciliation }) => {
+    let reconciliationError = null;
     const conversationId = id(params.id);
     let conversation = await serial(async () => {
       const current = (await readConversations()).find((item) => item.id === conversationId);
@@ -495,6 +669,8 @@ export async function activate(context) {
         return response(200, { ok: true, conversation: publicConversation(conversation) });
       }
     } catch (error) {
+      reconciliationError = error;
+      if (scheduledReconciliation && !['generation_prompt_limit', 'mod_capability_input_invalid'].includes(error?.message)) throw error;
       context.logger.warn('Burrow Theater could not reconcile text generation', { conversationId, messageId: pending.id, error: error instanceof Error ? error.message : 'unknown' });
       // Unknown admission outcomes retry the same idempotency key; invalid input
       // cannot become valid on retry. A received job is already a durable receipt.
@@ -510,10 +686,13 @@ export async function activate(context) {
       }
       conversation = conversations[index];
     });
+    if (scheduledReconciliation && reconciliationError) throw reconciliationError;
     return response(200, { ok: true, conversation: publicConversation(conversation) });
-  }));
+  });
+  context.api.post('/conversations/:id/generation/reconcile', reconcileGeneration);
 
-  context.api.post('/conversations/:id/forge/reconcile', route(async ({ params }) => {
+  const reconcileForge = route(async ({ params, scheduledReconciliation }) => {
+    let reconciliationError = null;
     const conversationId = id(params.id);
     let conversation = await serial(async () => {
       const current = (await readConversations()).find((item) => item.id === conversationId);
@@ -527,7 +706,7 @@ export async function activate(context) {
       // Old completed cards have a durable job ID already. Sharing them must not
       // create or dispatch a replacement image, even after a transient failure.
       if (image.status === 'completed') {
-        await publishImage(image, conversationId);
+        reconciliationError = await publishImage(image, conversationId) || reconciliationError;
         continue;
       }
       try {
@@ -539,9 +718,10 @@ export async function activate(context) {
         if (canPublish && image.status === 'completed') {
           // Gallery trouble must not hide a successfully generated illustration.
           // Keep the completed card; a later reconciliation retries publication.
-          await publishImage(image, conversationId);
+          reconciliationError = await publishImage(image, conversationId) || reconciliationError;
         }
       } catch (error) {
+        reconciliationError = error;
         context.logger.warn('Burrow Theater could not reconcile Forge image job', { conversationId, messageId: image.id, error: error instanceof Error ? error.message : 'unknown' });
         // A missing/replaced portrait or unsupported image model cannot become
         // valid on retry. Transport ambiguity still retries this same message key.
@@ -579,11 +759,52 @@ export async function activate(context) {
       }
       conversation = conversations[index];
     });
+    if (scheduledReconciliation && reconciliationError) throw reconciliationError;
     return response(200, { ok: true, conversation: publicConversation(conversation) });
-  }));
+  });
+  context.api.post('/conversations/:id/forge/reconcile', reconcileForge);
+  const forgeProjection = route(async ({ params }) => {
+    const conversation = (await readConversations()).find(item => item.id === id(params.id));
+    if (!conversation) fail('conversation_not_found', 404);
+    return response(200, { ok: true, messages: publicConversation(conversation).messages });
+  });
+  context.api.get('/conversations/:id/forge-cards', forgeProjection);
+  context.api.get('/conversations/:id/legacy-history', forgeProjection);
 
+  // Core owns cadence, claims and durable receipts even with no Theater UI open.
+  context.scheduler.register({ id: 'reconcile', name: 'Theater reconciliation', cron: '* * * * *' }, async (_occurrence, { signal }) => {
+    const errors = [];
+    for (const conversationId of (await readConversations()).map(item => item.id)) {
+      signal.throwIfAborted();
+      const request = { params: { id: conversationId }, scheduledReconciliation: true };
+      try {
+        await reconcileGeneration(request);
+        signal.throwIfAborted();
+        const reconcileImages = await serial(async () => {
+          const all = await readConversations();
+          const conversation = all.find(item => item.id === conversationId);
+          if (!conversation) return false;
+          if (conversation.deletionPending) { await deleteScene(all, all.indexOf(conversation)); return false; }
+          let failure;
+          try { await refreshCore(conversation); delete conversation.coreError; }
+          catch (error) { conversation.coreError = error.message; failure = error; }
+          await saveConversations(all);
+          if (failure) throw failure;
+          return true;
+        });
+        signal.throwIfAborted();
+        // A successfully deleted (or already absent) scene has no remaining
+        // Forge work. Do not turn its recovery into a missing-scene failure.
+        if (reconcileImages) await reconcileForge(request);
+      } catch (error) { errors.push(error); }
+    }
+    signal.throwIfAborted();
+    if (errors.length) throw new AggregateError(errors, 'theater_reconciliation_failed');
+    return { ok: true };
+  });
   context.logger.info('Burrow Theater activated');
-  return () => context.logger.info('Burrow Theater stopped');
+  return async () => { context.logger.info('Burrow Theater stopped'); };
+
 }
 
 export const theaterContract = Object.freeze({ FICTION_BOUNDARY, IMAGE_DIRECTIVE, MAX, DEFAULT_ROLE, parseImageDirective });

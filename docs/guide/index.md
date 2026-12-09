@@ -1,3 +1,5 @@
+> Server migration update: the earlier standalone generation/limit descriptions and static-review receipt below predate shared Core conversations. Use the [revised server contract and verification](../shared-core-migration.md) for current server behavior and known gaps.
+
 # Burrow Theater
 
 ![Ziggy, Burrow Theater’s purple-robed goblin](../assets/hero.png)
