@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 const FICTION_BOUNDARY = 'This is a fictional roleplay conversation. Remain within the fiction and never claim to have used tools, accessed systems, or completed real-world actions. Do not introduce operational agent work, tool calls, workspace context, task state, or runtime proof behavior.';
 const IMAGE_DIRECTIVE = Object.freeze({
@@ -131,10 +132,13 @@ function fallbackTitle(roles, timestamp) {
   const available = Math.max(1, MAX.name - suffix.length - 1);
   return `${cast.slice(0, available).trimEnd()}…${suffix}`;
 }
+const titleSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 function automaticTitle(content) {
   const normalized = String(content || '').replace(/[`*_>#~\[\]()]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!normalized) return '';
-  return normalized.length <= 80 ? normalized : `${normalized.slice(0, 77).trimEnd()}…`;
+  if (normalized.length <= 80) return normalized;
+  // Keep the UTF-16 budget, but back up if the cutoff falls inside a grapheme.
+  const cutoff = titleSegmenter.segment(normalized).containing(77).index;
+  return `${normalized.slice(0, cutoff).trimEnd()}…`;
 }
 function generationMessage({ role, generationRequest, turnSnapshot }) {
   const timestamp = now();
@@ -162,9 +166,10 @@ function parseImageDirective(value) {
   } catch { return { content: source.trim(), prompt: null }; }
 }
 function projectImageJob(message, job) {
-  const completed = job?.status === 'succeeded' && Array.isArray(job.artifacts) && job.artifacts.some((artifact) => artifact?.previewUrl);
+  const previews = job?.status === 'succeeded' && Array.isArray(job.artifacts) ? job.artifacts.filter(artifact => artifact?.previewUrl) : [];
+  const completed = previews.length > 0;
   const pending = ['queued', 'running'].includes(job?.status);
-  return { ...message, status: completed ? 'completed' : pending ? 'pending' : 'failed', jobId: job?.id || message.jobId || null, previewUrl: completed ? job.artifacts.find((artifact) => artifact?.previewUrl).previewUrl : null, error: !completed && !pending ? (job?.error || 'Image generation failed.') : null, updatedAt: now() };
+  return { ...message, status: completed ? 'completed' : pending ? 'pending' : 'failed', jobId: job?.id || message.jobId || null, previewUrl: previews[0]?.previewUrl ?? null, ...(previews.length > 1 ? { previewCount: previews.length } : {}), error: !completed && !pending ? (job?.error || 'Image generation failed.') : null, updatedAt: now() };
 }
 function validateConversation(body, existing = {}) {
   if (!plain(body) || Object.keys(body).some((key) => !['roleId', 'roleIds', 'connectionId', 'model', 'title', 'effort', 'temperature', 'archived'].includes(key))) fail('conversation_invalid');
@@ -233,7 +238,12 @@ export async function activate(context) {
     return Array.isArray(stored) ? stored.map(normalizeConversation) : [];
   };
   const saveRoles = (items) => context.settings.set('roles', items);
-  const saveConversations = (items) => context.settings.set('conversations', items);
+  let sceneStoreRevision = 0;
+  const saveConversations = (items) => {
+    // Invalidate even if the write fails: its durable outcome may be unknown.
+    sceneStoreRevision++;
+    return context.settings.set('conversations', items);
+  };
   const publishImage = async (image, conversationId) => {
     try { await context.forge.jobs.publish(image.jobId); image.galleryPublished = true; }
     catch (error) {
@@ -425,6 +435,11 @@ export async function activate(context) {
       member.settled = true;
     }
   };
+  const refreshScene = async (conversation) => {
+    try { await refreshCore(conversation); delete conversation.coreError; }
+    catch (error) { conversation.coreError = error.message; return error; }
+    return null;
+  };
   const coreBusy = async (conversation) => {
     if (!conversation.coreConversationId) return false;
     const snapshot = await core({ operation: 'snapshot', conversationId: conversation.coreConversationId });
@@ -458,11 +473,13 @@ export async function activate(context) {
 
   context.api.get('/bootstrap', route(async () => serial(async () => {
     const conversations = await readConversations();
+    let changed = false;
     for (const conversation of conversations) {
-      try { await refreshCore(conversation); delete conversation.coreError; }
-      catch (error) { conversation.coreError = error.message; }
+      const before = clone(conversation);
+      await refreshScene(conversation);
+      if (!isDeepStrictEqual(before, conversation)) changed = true;
     }
-    await saveConversations(conversations);
+    if (changed) await saveConversations(conversations);
     const operatorProfile = await readOperatorProfile();
     const operator = { name: operatorProfile.name, avatar: operatorProfile.avatar };
     let forgeImages = { available: false, reason: 'Forge images are unavailable.' };
@@ -609,11 +626,12 @@ export async function activate(context) {
       turns: batch.cast.map(member => ({ id: member.turnId, speakerId: member.id })), replayed: Boolean(existing) });
   })));
 
-  const reconcileGeneration = route(async ({ params, scheduledReconciliation }) => {
+  const tickSceneReader = Symbol('tickSceneReader');
+  const reconcileGeneration = route(async ({ params, scheduledReconciliation, [tickSceneReader]: readTickScenes = readConversations }) => {
     let reconciliationError = null;
     const conversationId = id(params.id);
     let conversation = await serial(async () => {
-      const current = (await readConversations()).find((item) => item.id === conversationId);
+      const current = (await readTickScenes()).find((item) => item.id === conversationId);
       if (!current) fail('conversation_not_found', 404);
       return clone(current);
     });
@@ -691,11 +709,11 @@ export async function activate(context) {
   });
   context.api.post('/conversations/:id/generation/reconcile', reconcileGeneration);
 
-  const reconcileForge = route(async ({ params, scheduledReconciliation }) => {
+  const reconcileForge = route(async ({ params, scheduledReconciliation, [tickSceneReader]: readTickScenes = readConversations }) => {
     let reconciliationError = null;
     const conversationId = id(params.id);
     let conversation = await serial(async () => {
-      const current = (await readConversations()).find((item) => item.id === conversationId);
+      const current = (await readTickScenes()).find((item) => item.id === conversationId);
       if (!current) fail('conversation_not_found', 404);
       return clone(current);
     });
@@ -774,21 +792,35 @@ export async function activate(context) {
   // Core owns cadence, claims and durable receipts even with no Theater UI open.
   context.scheduler.register({ id: 'reconcile', name: 'Theater reconciliation', cron: '* * * * *' }, async (_occurrence, { signal }) => {
     const errors = [];
-    for (const conversationId of (await readConversations()).map(item => item.id)) {
+    // Tick-local read-only snapshot. Read it only inside serial(), and discard
+    // it after any scene write (including writes by routes between awaits).
+    let snapshot, snapshotRevision;
+    const readTickScenes = async () => {
+      if (snapshotRevision !== sceneStoreRevision) {
+        snapshot = await readConversations();
+        snapshotRevision = sceneStoreRevision;
+      }
+      return snapshot;
+    };
+    for (const conversationId of await serial(async () => (await readTickScenes()).map(item => item.id))) {
       signal.throwIfAborted();
-      const request = { params: { id: conversationId }, scheduledReconciliation: true };
+      const request = { params: { id: conversationId }, scheduledReconciliation: true, [tickSceneReader]: readTickScenes };
       try {
         await reconcileGeneration(request);
         signal.throwIfAborted();
         const reconcileImages = await serial(async () => {
-          const all = await readConversations();
-          const conversation = all.find(item => item.id === conversationId);
-          if (!conversation) return false;
-          if (conversation.deletionPending) { await deleteScene(all, all.indexOf(conversation)); return false; }
-          let failure;
-          try { await refreshCore(conversation); delete conversation.coreError; }
-          catch (error) { conversation.coreError = error.message; failure = error; }
-          await saveConversations(all);
+          const all = await readTickScenes();
+          const index = all.findIndex(item => item.id === conversationId);
+          if (index < 0) return false;
+          const before = all[index];
+          if (before.deletionPending) { await deleteScene(clone(all), index); return false; }
+          const conversation = clone(before);
+          const failure = await refreshScene(conversation);
+          if (!isDeepStrictEqual(before, conversation)) {
+            const updated = all.slice();
+            updated[index] = conversation;
+            await saveConversations(updated);
+          }
           if (failure) throw failure;
           return true;
         });

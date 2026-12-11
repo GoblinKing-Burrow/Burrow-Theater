@@ -377,3 +377,14 @@ test('new session and group creation mount server Core identities and deletion u
  buttonNamed(root,'Delete').onclick();buttonNamed(root,'Delete conversation').onclick();await settle();
  assert.equal(calls[3].path,'/conversations/created-3');assert.equal(calls[3].init.method,'DELETE');assert.deepEqual(chat.mounts.map(s=>s.unmounts),[0,0,1]);assert.equal(root.querySelector('.theater-core-chat'),chat.mounts[1].node);
 });
+
+test('active panel identifies multiple previews and clears the notice on scene switch',async()=>{
+ const root=new FakeNode('div'),chat=sharedChat();
+ const image={id:'i',type:'forge_image',status:'completed',previewUrl:'/first.png'};
+ const conversations=[scene('one',{messages:[image]}),scene('two',{messages:[image,{...image,id:'j',previewCount:2}]})];
+ mountControl({root,chat,api:async()=>({...bootstrap,conversations})});await settle();
+ const choose=id=>{const select=field(root,'Conversation');select.value=id;select.onchange()};
+ assert.doesNotMatch(root.textContent,/Showing 1 of/);
+ choose('two');assert.deepEqual(root.textContent.match(/Illustration 2: Showing 1 of 2 previews/g),['Illustration 2: Showing 1 of 2 previews']);
+ choose('one');assert.doesNotMatch(root.textContent,/Showing 1 of/);
+});

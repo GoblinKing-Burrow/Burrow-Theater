@@ -90,6 +90,10 @@ export function mountControl({root,api,chat}) {
    if(!chat||chat.version!==1){pane.append(el('p',{role:'alert',text:'This Theater version requires the shared Core chat UI. Update Core before using Theater.'}));}
    else if(!c.coreConversationId){pane.append(el('p',{role:'alert',text:'This scene has not been migrated to shared chat. Its existing history has not been changed.'}));}
    else {
+    const illustrations=(c.illustrations||c.messages||[]).filter(item=>item.type==='forge_image');
+    const notices=illustrations.flatMap((item,index)=>item.previewUrl&&Number.isSafeInteger(item.previewCount)&&item.previewCount>1
+     ? [el('p',{text:`Illustration ${index+1}: Showing 1 of ${item.previewCount} previews`})] : []);
+    if(notices.length)pane.prepend(el('div',{className:'theater-preview-notices'},...notices));
     let surface=surfaces.get(c.id);
     if(!surface){const node=el('div',{className:'theater-core-chat'});pane.append(node);surface={node,mount:chat.mount(node,optionsFor(c))};surfaces.set(c.id,surface);}
     else {if(surface.node.parentNode!==pane)pane.append(surface.node);surface.mount.update({...optionsFor(c),active:true});}

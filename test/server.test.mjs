@@ -221,3 +221,96 @@ test('MOCK Core: scheduled legacy-generation transport failure fails the run and
   await assert.rejects(f.tick(), /theater_reconciliation_failed/);
   assert.equal(reads, 2); assert.equal(settings.get('conversations')[0].messages[0].jobId, 'legacy-job');
 });
+
+test('automatic scene title keeps whole graphemes within the existing cutoff and preserves full input', async t => {
+  const core = mockCore(), f = await theaterFixture(t, core);
+  for (const [content, title] of [
+    ['x'.repeat(80), 'x'.repeat(80)],
+    ['x'.repeat(81), 'x'.repeat(77) + '…'],
+    ['x'.repeat(76) + '🪶yyyy', 'x'.repeat(76) + '…'],
+    ['x'.repeat(75) + '🪶yyyy', 'x'.repeat(75) + '🪶…'],
+    ['x'.repeat(75) + '👩‍💻yyyy', 'x'.repeat(75) + '…'],
+  ]) {
+    const c = (await create(f)).body.conversation;
+    assert.equal((await send(f, c.id, { content })).status, 202);
+    const input = [...core.inputs.values()].at(-1);
+    assert.equal(input.message, content);
+    const { conversations } = (await f.invoke('GET', '/bootstrap')).body;
+    assert.equal(conversations.find(scene => scene.id === c.id).title, title);
+  }
+});
+
+test('MOCK Core: idle reconciliation and Bootstrap reuse scene reads and write only changes', async t => {
+  const ids = ['scene-a', 'scene-b', 'scene-c'];
+  const settings = new Map([['conversations', ids.map(id => ({
+    id, coreConversationId: `core-${id}`, migrationVersion: 2, coreAttemptCursor: '0',
+    roleId: 'house-goblin', connectionId: 'local', model: 'fiction', messages: [],
+  }))]]);
+  const cursors = new Map();
+  const f = await theaterFixture(t, { settings, request: async input => {
+    assert.equal(input.operation, 'turns');
+    return { items: [], nextCursor: cursors.get(input.conversationId) ?? input.cursor };
+  } });
+  const reads = [], writes = [];
+  const { get, set } = f.context.settings;
+  f.context.settings.get = async (...args) => {
+    const value = await get(...args);
+    if (args[0] === 'conversations') reads.push(value.map(scene => scene.id));
+    return value;
+  };
+  f.context.settings.set = async (...args) => {
+    if (args[0] === 'conversations') writes.push(structuredClone(args[1]));
+    return set(...args);
+  };
+  const reset = () => { reads.length = writes.length = f.calls.length = 0; };
+  const bootstrap = async () => {
+    const result = await f.invoke('GET', '/bootstrap');
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body.conversations.map(scene => scene.id), ids);
+  };
+  assert.deepEqual(await f.tick(), [{ ok: true }]);
+  assert.deepEqual(reads, [ids]);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(f.calls.map(call => call.conversationId), ids.map(id => `core-${id}`));
+
+  reset();
+  cursors.set('core-scene-a', '1');
+  cursors.set('core-scene-b', '2');
+  await f.tick();
+  assert.deepEqual(reads, [ids, ids, ids]);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(settings.get('conversations').map(scene => scene.coreAttemptCursor), ['1', '2', '0']);
+
+  reset();
+  await bootstrap();
+  await bootstrap();
+  assert.deepEqual(reads, [ids, ids]);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(f.calls.map(call => call.cursor), ['1', '2', '0', '1', '2', '0']);
+
+  reset();
+  cursors.set('core-scene-c', '3');
+  await bootstrap();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(settings.get('conversations').map(scene => scene.coreAttemptCursor), ['1', '2', '3']);
+});
+
+for (const count of [1, 2]) test(`scene projects first of ${count} eligible Forge previews`, async t => {
+  const core = mockCore(), f = await theaterFixture(t, core);
+  let creates = 0;
+  f.context.forge.images.create = async () => {
+    creates++;
+    return { job: { id: 'image', status: 'succeeded', artifacts: [{}, ...['/first.png', '/second.png'].slice(0,count).map(previewUrl => ({ previewUrl }))] } };
+  };
+  await f.invoke('PUT', '/roles/:id', { allowForgeImages: true }, 'house-goblin');
+  const c = (await create(f)).body.conversation;
+  await send(f, c.id);
+  Object.assign([...core.turns.values()][0], { status: 'succeeded', answerText: 'Scene.\n<!-- BURROW_FORGE_IMAGE {"prompt":"Stage"} -->' });
+  await until(() => f.published.length === 1);
+  const response = (await f.invoke('GET','/bootstrap')).body;
+  const image = response.conversations[0].messages.find(item => item.type === 'forge_image');
+  assert.equal(image.previewUrl, '/first.png');
+  if (count === 1) assert.ok(!Object.hasOwn(image,'previewCount')); else assert.equal(image.previewCount,2);
+  assert.doesNotMatch(JSON.stringify(response), /second\.png/);
+  assert.equal(creates,1);
+});

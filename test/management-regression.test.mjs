@@ -166,7 +166,7 @@ test('role and player photos use independent Core metadata, never avatars; saved
   assert.equal((await referenceRoute(f, 'DELETE', path, {}, params)).body.referenceImage, null);
   assert.deepEqual((await referenceRoute(f, 'DELETE', '/operator-profile/reference-image')).body, { ok: true, referenceImage: null });
   assert.equal(f.references.size, 0);
-  assert.deepEqual([...f.settings.keys()], ['roles', 'conversations']);
+  assert.deepEqual([...f.settings.keys()], ['roles']);
 });
 
 test('Core portrait validation errors pass through to API instead of returning opaque 500', async t => {
