@@ -314,3 +314,67 @@ for (const count of [1, 2]) test(`scene projects first of ${count} eligible Forg
   assert.doesNotMatch(JSON.stringify(response), /second\.png/);
   assert.equal(creates,1);
 });
+
+
+test('reference limit rejection settles terminally, preserves inputs and unlocks editing and subsequent work', async t => {
+  const core = mockCore(), f = await theaterFixture(t, core);
+  const made = await create(f), id = made.body.conversation.id;
+  const refs = Array.from({ length: 6 }, (_, i) => ({ key: `role:r${i}`, id: `ref${i}`, name: `R${i}` }));
+  const saved = f.settings.get('conversations');
+  saved[0].messages.push({ id: 'overrefs', type: 'forge_image', role: 'assistant', status: 'pending', prompt: 'Exact scene prompt', jobId: null, referenceImages: refs });
+  f.settings.set('conversations', saved);
+  const calls = [];
+  f.context.forge.images.create = async input => { calls.push(structuredClone(input)); throw Error('forge_reference_image_limit_exceeded'); };
+  const reconcile = () => f.invoke('POST', '/conversations/:id/forge/reconcile', {}, id);
+  const result = await reconcile();
+  assert.equal(result.status, 200);
+  const failed = result.body.conversation.messages.find(item => item.id === 'overrefs');
+  assert.equal(failed.status, 'failed'); assert.equal(failed.error, 'forge_reference_image_limit_exceeded'); assert.equal(failed.jobId, null);
+  await reconcile(); await reconcile(); assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { prompt: 'Exact scene prompt', idempotencyKey: 'message-overrefs', referenceImages: refs });
+  const retained = f.settings.get('conversations')[0].messages.find(item => item.id === 'overrefs');
+  assert.deepEqual(retained.referenceImages, refs); assert.equal(retained.prompt, 'Exact scene prompt');
+  const edited = await f.invoke('PUT', '/conversations/:id', { title: 'Edited after rejection' }, id);
+  assert.equal(edited.status, 200); assert.equal(edited.body.conversation.title, 'Edited after rejection');
+  const next = await send(f, id, { content: 'Continue after rejection' });
+  assert.equal(next.status, 202); assert.equal(core.inputs.size, 1); assert.equal(core.turns.size, 1);
+  const turn = [...core.turns.values()][0]; turn.status = 'succeeded'; turn.answerText = 'Continued safely.';
+  await f.tick();
+  assert.equal(f.settings.get('conversations')[0].coreTurns[0].cast[0].settled, true);
+  assert.equal(calls.length, 1);
+});
+
+
+test('MOCK Core: oversized image rejection settles intent without dropping originals or blocking later work', async t => {
+  const core = mockCore(); let rejected = 0;
+  const f = await theaterFixture(t, { request: input => {
+    if (input.operation === 'admit' && input.message === 'original image') {
+      rejected++; throw Error('image_attachment_too_large');
+    }
+    return core.request(input);
+  } }), c = (await create(f)).body.conversation;
+  const attachments = [{ name: 'original.png', type: 'image/png', content: 'data:image/png;base64,' + 'A'.repeat(30000000) }];
+  const original = { content: 'original image', attachments, idempotencyKey: 'oversize' };
+  const first = await send(f, c.id, original);
+  assert.equal(first.status, 413); assert.equal(first.body.error, 'image_attachment_too_large');
+  for (let i = 0; i < 3; i++) await f.tick();
+  const replay = await send(f, c.id, original);
+  assert.equal(replay.status, 413); assert.equal(replay.body.error, 'image_attachment_too_large');
+  assert.equal(rejected, 1); assert.equal(core.inputs.size, 0); assert.equal(core.turns.size, 0);
+  const receipt = f.settings.get('conversations')[0].coreTurns[0];
+  assert.equal(receipt.admissionError, 'image_attachment_too_large');
+  assert.equal(receipt.content, original.content); assert.deepEqual(receipt.attachments, attachments);
+  assert.deepEqual(receipt.coreAttachments, attachments);
+  assert.equal((await f.invoke('PUT', '/conversations/:id', { roleIds: ['house-goblin'] }, c.id)).status, 200);
+  assert.equal((await send(f, c.id, { content: 'valid next', idempotencyKey: 'next' })).status, 202);
+  assert.equal(core.inputs.size, 1); assert.equal(core.turns.size, 1);
+  assert.equal([...core.inputs.values()][0].message, 'valid next'); assert.equal(rejected, 1);
+});
+
+test('MOCK Core: oversized image rejection preserves an explicit Core HTTP status', async t => {
+  const f = await theaterFixture(t, { request: input => {
+    if (input.operation === 'admit') throw Object.assign(Error('image_attachment_too_large'), { statusCode: 422 });
+    return core.request(input);
+  } }), core = mockCore(), c = (await create(f)).body.conversation;
+  assert.equal((await send(f, c.id)).status, 422);
+});

@@ -45,7 +45,7 @@ function errorResponse(error, logger) {
   const coreStatus = {
     mod_conversation_import_conflict: 409, mod_conversation_idempotency_conflict: 409, mod_conversation_not_found: 404,
     mod_conversation_generation_stale: 409, mod_conversation_input_stopped: 409,
-    agent_reference_image_invalid: 400, agent_reference_image_too_large: 413,
+    agent_reference_image_invalid: 400, agent_reference_image_too_large: 413, image_attachment_too_large: 413,
     mod_reference_image_invalid: 400, mod_capability_input_invalid: 400,
     mod_capability_unavailable: 503,
     model_vision_not_supported: 400,
@@ -372,7 +372,7 @@ export async function activate(context) {
         ({ input } = await core({ operation: 'admit', conversationId: conversation.coreConversationId,
           idempotencyKey: batch.key, message: batch.content, attachments: batch.coreAttachments || batch.attachments }));
       } catch (error) {
-        if (error.message === 'mod_capability_input_invalid') batch.admissionError = error.message;
+        if (['mod_capability_input_invalid', 'image_attachment_too_large'].includes(error.message)) batch.admissionError = error.message;
         throw error;
       }
       batch.inputId = input.id;
@@ -744,7 +744,7 @@ export async function activate(context) {
         // A missing/replaced portrait or unsupported image model cannot become
         // valid on retry. Transport ambiguity still retries this same message key.
         if (['forge_job_not_found', 'agent_reference_image_missing', 'agent_reference_image_invalid', 'agent_reference_image_unsupported',
-          'agent_reference_image_image_only', 'reference_images_too_large', 'mod_capability_input_invalid'].includes(error?.message)) {
+          'agent_reference_image_image_only', 'forge_reference_image_limit_exceeded', 'reference_images_too_large', 'mod_capability_input_invalid'].includes(error?.message)) {
           Object.assign(image, { status: 'failed', error: error.message, updatedAt: now() });
         }
       }

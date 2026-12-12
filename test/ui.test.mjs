@@ -388,3 +388,335 @@ test('active panel identifies multiple previews and clears the notice on scene s
  choose('two');assert.deepEqual(root.textContent.match(/Illustration 2: Showing 1 of 2 previews/g),['Illustration 2: Showing 1 of 2 previews']);
  choose('one');assert.doesNotMatch(root.textContent,/Showing 1 of/);
 });
+
+for (const failSave of [false, true]) {
+  test(`same-role reselection preserves live editors and drafts after ${failSave ? 'failed save' : 'editing'}`, async () => {
+    const root = new FakeNode('div'), inventory = new FakeNode('div'), writes = [], reads = [];
+    const roles = [...structuredClone(bootstrap.roles), { id: 'second', name: 'Second', soul: 'Second soul', avatar: 'S' }];
+    const cleanup = mountSettings({ section: 'roles', primary: { replace: n => root.replaceChildren(...n) }, overflow: { replace: n => inventory.replaceChildren(...(Array.isArray(n) ? n : [n])) }, api: async (path, init = {}) => {
+      if (path === '/bootstrap') return { ...bootstrap, roles };
+      if (init.method === 'PUT') { writes.push(JSON.parse(init.body)); if (failSave) throw Error('save rejected'); return { role: { ...roles[0], ...JSON.parse(init.body) } }; }
+      reads.push(path); return { ok: true, roleId: path.includes('second') ? 'second' : 'house-goblin', referenceImage: null };
+    } });
+    try {
+      await settle();
+      const field = name => descendants(root).find(n => n.attributes.get('name') === name);
+      const choose = index => descendants(inventory).filter(n => n.className === 'theater-role-select')[index];
+      const draft = { name: 'Draft 🧪', soul: 'SOUL ' + '🧪'.repeat(24001), allowForgeImages: true, avatar: 'H' };
+      field('name').value = draft.name; field('soul').value = draft.soul; field('allowForgeImages').checked = true;
+      if (failSave) { root.querySelector('form').onsubmit({ preventDefault() {} }); await settle(); assert.equal(writes.length, 1); }
+      const form = root.querySelector('form'), nodes = descendants(root), feedback = descendants(root).filter(n => n.className.split(' ').includes('theater-role-feedback')).at(-1);
+      const avatarEditor = root.querySelector('.theater-avatar-editor');
+      avatarEditor.querySelector('input').value = 'avatar-selection';
+      const referenceEditor = root.querySelector('.theater-reference-editor');
+      referenceEditor.querySelector('input').value = 'reference-selection';
+      const feedbackText = feedback.textContent, readCount = reads.length, writeCount = writes.length;
+      choose(0).onclick(); await settle();
+      assert.equal(root.querySelector('form'), form);
+      assert.deepEqual(descendants(root), nodes); // Avatar/reference controls remain mounted, including their local state.
+      assert.equal(feedback.textContent, feedbackText);
+      assert.equal(avatarEditor.querySelector('input').value, 'avatar-selection');
+      assert.equal(referenceEditor.querySelector('input').value, 'reference-selection');
+      assert.equal(field('name').value, draft.name); assert.equal(field('soul').value, draft.soul); assert.equal(field('allowForgeImages').checked, true);
+      assert.equal(reads.length, readCount); assert.equal(writes.length, writeCount);
+      if (failSave) assert.equal(feedback.attributes.get('role'), 'alert');
+      else { form.onsubmit({ preventDefault() {} }); await settle(); assert.deepEqual(writes, [draft]); }
+      globalThis.confirm = () => true; choose(1).onclick(); await settle(); assert.equal(field('name').value, 'Second'); assert.equal(field('soul').value, 'Second soul');
+    } finally { cleanup(); }
+  });
+}
+
+for (const kind of ['name', 'soul', 'forge', 'avatar', 'pending', 'failed-save', 'clean']) {
+ test(`New role guards ${kind} against saved baseline and preserves cancel state`, async () => {
+  const root=new FakeNode('div'), writes=[]; let prompts=0;
+  const oldImage=globalThis.Image, oldCreate=URL.createObjectURL, oldRevoke=URL.revokeObjectURL;
+  let pendingImage;
+  globalThis.Image=class { constructor(){pendingImage=this;} set src(v){} };
+  URL.createObjectURL=()=> 'blob:test'; URL.revokeObjectURL=()=>{};
+  const cleanup=mountSettings({section:'roles',primary:{replace:n=>root.replaceChildren(...n)},api:async(path,init={})=>{
+   if(path==='/bootstrap')return structuredClone(bootstrap);
+   if(path.endsWith('/reference-image'))return{ok:true,roleId:'house-goblin',referenceImage:null};
+   writes.push(JSON.parse(init.body)); if(kind==='failed-save'&&init.method==='PUT')throw Error('save rejected');
+   return{role:{id:'new-role',...JSON.parse(init.body)}};
+  }});
+  try {
+   await settle(); const field=n=>descendants(root).find(x=>x.attributes.get('name')===n);
+   if(kind==='name'||kind==='failed-save')field('name').value='Draft 🧪';
+   if(kind==='soul')field('soul').value='🧪'.repeat(24001);
+   if(kind==='forge')field('allowForgeImages').checked=true;
+   if(kind==='avatar')buttonNamed(root,'Remove').onclick();
+   if(kind==='pending'){const input=root.querySelector('.theater-avatar-editor').querySelector('input');input.files=[{type:'image/png',size:12}];input.onchange();}
+   if(kind==='failed-save'){root.querySelector('form').onsubmit({preventDefault(){}});await settle();}
+   const nodes=descendants(root), form=root.querySelector('form'), before=writes.length;
+   root.querySelector('.theater-reference-editor').querySelector('input').value='reference draft';
+   const text=root.textContent;
+   globalThis.confirm=message=>{prompts++;assert.match(message,/Discard unsaved role changes/);return false;};
+   buttonNamed(root,'New role').onclick();
+   if(kind!=='clean'){
+    assert.equal(prompts,1);assert.equal(root.querySelector('form'),form);assert.deepEqual(descendants(root),nodes);assert.equal(root.textContent,text);
+    assert.equal(root.querySelector('.theater-reference-editor').querySelector('input').value,'reference draft');
+    globalThis.confirm=()=>{prompts++;return true;};buttonNamed(root,'New role').onclick();assert.equal(prompts,2);
+   } else assert.equal(prompts,0);
+   assert.equal(writes.length,before);assert.equal(field('name').value,'');assert.equal(field('soul').value,'');assert.equal(field('allowForgeImages').checked,false);
+   if(kind==='pending'){pendingImage.onerror();await settle();assert.doesNotMatch(root.textContent,/Could not read|Processing image/);}
+   globalThis.confirm=()=>{throw Error('clean blank must not prompt');};buttonNamed(root,'New role').onclick();
+   field('name').value='New 🧪';field('soul').value='New soul';root.querySelector('form').onsubmit({preventDefault(){}});await settle();
+   assert.deepEqual(writes.at(-1),{name:'New 🧪',soul:'New soul',allowForgeImages:false,avatar:''});
+  } finally {cleanup();globalThis.Image=oldImage;URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke;}
+ });
+}
+
+for (const kind of ['name', 'soul', 'forge', 'avatar', 'pending', 'failed-save', 'clean', 'blank-new']) {
+ test(`Different role guards ${kind} against saved baseline and preserves cancel state`, async () => {
+  const root=new FakeNode('div'), inventory=new FakeNode('div'), writes=[]; let prompts=0;
+  const oldImage=globalThis.Image, oldCreate=URL.createObjectURL, oldRevoke=URL.revokeObjectURL;
+  let pendingImage;
+  globalThis.Image=class { constructor(){pendingImage=this;} set src(v){} };
+  URL.createObjectURL=()=> 'blob:test'; URL.revokeObjectURL=()=>{};
+  const cleanup=mountSettings({section:'roles',primary:{replace:n=>root.replaceChildren(...n)},overflow:{replace:n=>inventory.replaceChildren(...(Array.isArray(n)?n:[n]))},api:async(path,init={})=>{
+   if(path==='/bootstrap')return {...structuredClone(bootstrap),roles:[...structuredClone(bootstrap.roles),{id:'second',name:'Second',soul:'Second soul',avatar:'S'}]};
+   if(path.endsWith('/reference-image'))return{ok:true,roleId:'house-goblin',referenceImage:null};
+   writes.push(JSON.parse(init.body)); if(kind==='failed-save'&&init.method==='PUT')throw Error('save rejected');
+   return{role:{id:'new-role',...JSON.parse(init.body)}};
+  }});
+  try {
+   await settle(); const field=n=>descendants(root).find(x=>x.attributes.get('name')===n);
+   if(kind==='blank-new'){buttonNamed(root,'New role').onclick();field('soul').value='Blank draft 🧪';}
+   if(kind==='name'||kind==='failed-save')field('name').value='Draft 🧪';
+   if(kind==='soul')field('soul').value='🧪'.repeat(24001);
+   if(kind==='forge')field('allowForgeImages').checked=true;
+   if(kind==='avatar')buttonNamed(root,'Remove').onclick();
+   if(kind==='pending'){const input=root.querySelector('.theater-avatar-editor').querySelector('input');input.files=[{type:'image/png',size:12}];input.onchange();}
+   if(kind==='failed-save'){root.querySelector('form').onsubmit({preventDefault(){}});await settle();}
+   const nodes=descendants(root), form=root.querySelector('form'), before=writes.length;
+   root.querySelector('.theater-reference-editor').querySelector('input').value='reference draft';
+   const text=root.textContent;
+   globalThis.confirm=message=>{prompts++;assert.match(message,/Discard unsaved role changes/);return false;};
+   descendants(inventory).filter(n=>n.className==='theater-role-select')[1].onclick();
+   if(kind!=='clean'){
+    assert.equal(prompts,1);assert.equal(root.querySelector('form'),form);assert.deepEqual(descendants(root),nodes);assert.equal(root.textContent,text);
+    assert.equal(root.querySelector('.theater-reference-editor').querySelector('input').value,'reference draft');
+    globalThis.confirm=()=>{prompts++;return true;};descendants(inventory).filter(n=>n.className==='theater-role-select')[1].onclick();assert.equal(prompts,2);
+   } else assert.equal(prompts,0);
+   assert.equal(writes.length,before);assert.equal(field('name').value,'Second');assert.equal(field('soul').value,'Second soul');assert.equal(field('allowForgeImages').checked,false);
+   if(kind==='pending'){pendingImage.onerror();await settle();assert.doesNotMatch(root.textContent,/Could not read|Processing image/);}
+   globalThis.confirm=()=>{throw Error('clean selection must not prompt');};descendants(inventory).filter(n=>n.className==='theater-role-select')[0].onclick();
+   field('name').value='New 🧪';field('soul').value='New soul';root.querySelector('form').onsubmit({preventDefault(){}});await settle();
+   assert.deepEqual(writes.at(-1),{name:'New 🧪',soul:'New soul',allowForgeImages:false,avatar:'H'});
+  } finally {cleanup();globalThis.Image=oldImage;URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke;}
+ });
+}
+
+for (const kind of ['cancel', 'failure', 'failed-save', 'other-role', 'success', 'pending']) {
+ test(`Role deletion preserves drafts: ${kind}`, async () => {
+  const root=new FakeNode('div'), inventory=new FakeNode('div'), writes=[];
+  const oldImage=globalThis.Image, oldCreate=URL.createObjectURL, oldRevoke=URL.revokeObjectURL;
+  let pendingImage;
+  globalThis.Image=class { constructor(){pendingImage=this;} set src(v){} };
+  URL.createObjectURL=()=> 'blob:test'; URL.revokeObjectURL=()=>{};
+  const cleanup=mountSettings({section:'roles',primary:{replace:n=>root.replaceChildren(...n)},overflow:{replace:n=>inventory.replaceChildren(...(Array.isArray(n)?n:[n]))},api:async(path,init={})=>{
+   if(path==='/bootstrap')return {...structuredClone(bootstrap),roles:[...structuredClone(bootstrap.roles),{id:'second',name:'Second',soul:'Second soul',avatar:'S'}]};
+   if(path.endsWith('/reference-image'))return{ok:true,roleId:'house-goblin',referenceImage:null};
+   writes.push({path,method:init.method});
+   if(init.method==='PUT'||['failure','failed-save'].includes(kind))throw Error('role_in_use');
+   return{ok:true};
+  }});
+  try {
+   await settle();const field=n=>descendants(root).find(x=>x.attributes.get('name')===n);
+   field('name').value='Draft 🧪';field('soul').value='🧪'.repeat(24001);field('allowForgeImages').checked=true;
+   buttonNamed(root,'Remove').onclick();
+   if(kind==='failed-save'){root.querySelector('form').onsubmit({preventDefault(){}});await settle();}
+   if(kind==='pending'){const input=root.querySelector('.theater-avatar-editor').querySelector('input');input.files=[{type:'image/png',size:12}];input.onchange();}
+   const form=root.querySelector('form'), reference=root.querySelector('.theater-reference-editor');reference.querySelector('input').value='reference draft';
+   const before=root.textContent, count=writes.length;let prompts=0;
+   globalThis.confirm=()=>{prompts++;return kind!=='cancel';};
+   const remove=()=>descendants(inventory).filter(n=>n.className==='theater-role-delete')[kind==='other-role'?1:0].onclick();
+   await remove();await settle();assert.equal(prompts,1);
+   if(kind==='cancel'||kind==='pending'){
+    assert.equal(writes.length,count);assert.equal(root.querySelector('form'),form);assert.equal(root.querySelector('.theater-reference-editor'),reference);assert.equal(reference.querySelector('input').value,'reference draft');
+    if(kind==='cancel')assert.equal(root.textContent,before);
+    else {assert.match(root.textContent,/Wait for the avatar image/);pendingImage.onerror();await settle();await remove();await settle();assert.equal(writes.length,count+1);assert.equal(field('name').value,'');}
+   }else{
+    assert.equal(writes.length,count+1);assert.equal(writes.at(-1).method,'DELETE');
+    if(kind==='success'){assert.equal(field('name').value,'');assert.equal(field('soul').value,'');}
+    else {assert.equal(field('name').value,'Draft 🧪');assert.equal(field('soul').value,'🧪'.repeat(24001));assert.equal(field('allowForgeImages').checked,true);assert.equal(root.querySelector('.theater-avatar-preview').textContent.includes('H'),false);if(kind!=='other-role')assert.match(root.textContent,/still has conversations/);}
+   }
+  }finally{cleanup();globalThis.Image=oldImage;URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke;}
+ });
+}
+
+// Exercise the optional imperative host contract through the actual mounted UI.
+async function rolesHost(write = async (path, init) => ({ role: { ...bootstrap.roles[0], ...JSON.parse(init.body) } })) {
+  const root = new FakeNode('div'), calls = [], registrations = [];
+  let draft = null, navigations = 0;
+  const cleanup = mountSettings({ section: 'roles', primary: { replace: nodes => root.replaceChildren(...nodes) },
+    setDraft: value => { draft = value; registrations.push(value); },
+    api: async (path, init = {}) => {
+      if (path === '/bootstrap') return structuredClone(bootstrap);
+      if (path.endsWith('/reference-image')) return { ok: true, roleId: 'house-goblin', referenceImage: null };
+      calls.push({ path, init }); return write(path, init);
+    } });
+  const field = name => descendants(root).find(node => node.attributes.get('name') === name);
+  const edit = (name, value) => { const node = field(name); if (name === 'allowForgeImages') { node.checked = value; node.onchange(); } else { node.value = value; node.oninput(); } };
+  async function navigate(choice) {
+    if (draft?.busy) return false;
+    if (draft?.dirty) {
+      if (choice === 'Stay') return false;
+      if (choice === 'Save' && (!(await draft.save()) || draft?.dirty || draft?.busy)) return false;
+      if (choice === 'Discard') draft.discard();
+    }
+    navigations++; return true;
+  }
+  assert.equal(draft.busy, true);
+  await settle();
+  return { root, field, edit, navigate, cleanup, calls, registrations, get draft() { return draft; }, get navigations() { return navigations; } };
+}
+
+test('mounted roles host publishes live changes, Stay, clean navigation, discard baseline and cleanup', async () => {
+  const host = await rolesHost();
+  try {
+    assert.equal(host.draft.dirty, false); assert.equal(host.draft.busy, false);
+    assert.equal(await host.navigate(), true);
+    for (const [key, value] of [['name', 'Unsaved'], ['soul', 'New SOUL'], ['allowForgeImages', true]]) {
+      host.edit(key, value); assert.equal(host.draft.dirty, true);
+      assert.equal(await host.navigate('Stay'), false); assert.equal(host.calls.length, 0);
+      assert.equal(await host.navigate('Discard'), true); assert.equal(host.draft.dirty, false);
+    }
+    host.root.querySelector('.theater-avatar-editor').querySelectorAll('button').find(n => n.textContent === 'Remove').onclick();
+    assert.equal(host.draft.dirty, true); host.draft.discard();
+    assert.equal(host.root.querySelector('.theater-avatar-preview').textContent, 'H');
+    const retired = host.draft; host.cleanup(); assert.equal(host.draft, null);
+    assert.equal(await retired.save(), false); retired.discard(); assert.equal(host.draft, null);
+  } finally { host.cleanup(); }
+});
+
+for (const outcome of ['failure', 'malformed', 'success', 'newer', 'late-cleanup']) {
+  test(`mounted roles host Save contract: ${outcome}`, async () => {
+    let resolve, reject;
+    const host = await rolesHost(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+    try {
+      host.edit('name', '   '); assert.equal(await host.navigate('Save'), false); assert.equal(host.calls.length, 0);
+      host.edit('name', 'Saved name');
+      const navigation = host.navigate('Save');
+      assert.equal(host.draft.busy, true); assert.equal(await host.navigate('Discard'), false);
+      if (outcome === 'newer') host.edit('soul', 'Edited during request');
+      if (outcome === 'late-cleanup') host.cleanup();
+      if (outcome === 'failure') reject(new Error('save_failed'));
+      else resolve(outcome === 'malformed' ? { role: {} } : { role: { ...bootstrap.roles[0], name: 'Saved name' } });
+      assert.equal(await navigation, outcome === 'success');
+      if (outcome === 'late-cleanup') { assert.equal(host.draft, null); return; }
+      assert.equal(host.draft.busy, false);
+      assert.equal(host.draft.dirty, outcome !== 'success');
+      if (outcome === 'newer') {
+        assert.equal(host.field('soul').value, 'Edited during request'); host.draft.discard();
+        assert.equal(host.field('name').value, 'Saved name'); assert.equal(host.field('soul').value, bootstrap.roles[0].soul);
+      }
+    } finally { host.cleanup(); }
+  });
+}
+
+test('mounted roles host blocks pending avatar work synchronously and ignores disposed completion', async () => {
+  const originalImage = globalThis.Image, originalCreate = URL.createObjectURL, originalRevoke = URL.revokeObjectURL;
+  let image;
+  globalThis.Image = class { constructor() { image = this; } set src(value) {} };
+  URL.createObjectURL = () => 'blob:pending'; URL.revokeObjectURL = () => {};
+  const host = await rolesHost();
+  try {
+    const input = host.root.querySelector('.theater-avatar-editor').querySelector('input');
+    input.files = [{ type: 'image/png', size: 10 }]; input.onchange();
+    assert.equal(host.draft.dirty, true); assert.equal(host.draft.busy, true);
+    assert.equal(await host.draft.save(), false); assert.equal(await host.navigate('Save'), false);
+    assert.equal(host.calls.length, 0);
+    host.draft.discard(); assert.equal(host.draft.dirty, false); assert.equal(host.draft.busy, false);
+    image.onerror(); await settle(); assert.equal(host.draft.dirty, false);
+    host.cleanup(); assert.equal(host.registrations.at(-1), null);
+  } finally { host.cleanup(); globalThis.Image = originalImage; URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke; }
+});
+
+// Synthetic host navigation exercises the mounted profile contract, not a browser modal.
+async function profileHost(write = async (path, init) => ({ operatorProfile: { ...bootstrap.operatorProfile, ...JSON.parse(init.body) } })) {
+  const root = new FakeNode('div'), calls = [], registrations = [];
+  let draft = null, navigations = 0;
+  const cleanup = mountSettings({ section: 'profile', primary: { replace: nodes => root.replaceChildren(...nodes) },
+    setDraft: value => { draft = value; registrations.push(value); },
+    api: async (path, init = {}) => {
+      if (path === '/bootstrap') return { ...structuredClone(bootstrap), operatorProfile: { ...bootstrap.operatorProfile, avatar: 'R' } };
+      if (path.endsWith('/reference-image')) return { ok: true, referenceImage: null };
+      calls.push({ path, init }); return write(path, init);
+    } });
+  const field = name => descendants(root).find(node => node.attributes.get('name') === name);
+  const edit = (name, value) => { const node = field(name); node.value = value; node.oninput(); };
+  async function navigate(choice) {
+    if (draft?.busy) return false;
+    if (draft?.dirty) {
+      if (choice === 'Stay') return false;
+      if (choice === 'Save' && (!(await draft.save()) || draft?.dirty || draft?.busy)) return false;
+      if (choice === 'Discard') draft.discard();
+    }
+    navigations++; return true;
+  }
+  assert.equal(draft.busy, true);
+  await settle();
+  return { root, field, edit, navigate, cleanup, calls, registrations, get draft() { return draft; }, get navigations() { return navigations; } };
+}
+
+test('mounted profile synthetic host publishes live changes, Stay, clean navigation, discard baseline and cleanup', async () => {
+  const host = await profileHost();
+  try {
+    assert.equal(host.draft.dirty, false); assert.equal(host.draft.busy, false);
+    assert.equal(await host.navigate(), true);
+    for (const [key, value] of [['name', 'Unsaved'], ['profile', 'New context']]) {
+      host.edit(key, value); assert.equal(host.draft.dirty, true);
+      assert.equal(await host.navigate('Stay'), false); assert.equal(host.calls.length, 0);
+      assert.equal(await host.navigate('Discard'), true); assert.equal(host.draft.dirty, false);
+    }
+    host.root.querySelector('.theater-avatar-editor').querySelectorAll('button').find(n => n.textContent === 'Remove').onclick();
+    assert.equal(host.draft.dirty, true); host.draft.discard();
+    assert.equal(host.root.querySelector('.theater-avatar-preview').textContent, 'R');
+    const retired = host.draft; host.cleanup(); assert.equal(host.draft, null);
+    assert.equal(await retired.save(), false); retired.discard(); assert.equal(host.draft, null);
+  } finally { host.cleanup(); }
+});
+
+for (const outcome of ['failure', 'malformed', 'success', 'newer', 'newer-failure', 'late-cleanup']) {
+  test(`mounted profile synthetic host Save contract: ${outcome}`, async () => {
+    let resolve, reject;
+    const host = await profileHost(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+    try {
+      host.edit('name', '   '); assert.equal(await host.navigate('Save'), false); assert.equal(host.calls.length, 0);
+      host.edit('name', 'Saved name');
+      const navigation = host.navigate('Save');
+      assert.equal(host.draft.busy, true); assert.equal(await host.navigate('Discard'), false);
+      if (outcome.startsWith('newer')) host.edit('profile', 'Edited during request');
+      if (outcome === 'late-cleanup') host.cleanup();
+      if (outcome === 'failure' || outcome === 'newer-failure') reject(new Error('save_failed'));
+      else resolve(outcome === 'malformed' ? { operatorProfile: {} } : { operatorProfile: { ...bootstrap.operatorProfile, name: 'Saved name' } });
+      assert.equal(await navigation, outcome === 'success');
+      if (outcome === 'late-cleanup') { assert.equal(host.draft, null); return; }
+      assert.equal(host.draft.busy, false);
+      assert.equal(host.draft.dirty, outcome !== 'success');
+      if (outcome.startsWith('newer')) {
+        assert.equal(host.field('profile').value, 'Edited during request'); host.draft.discard();
+        assert.equal(host.field('name').value, outcome === 'newer' ? 'Saved name' : bootstrap.operatorProfile.name); assert.equal(host.field('profile').value, bootstrap.operatorProfile.profile);
+      }
+    } finally { host.cleanup(); }
+  });
+}
+
+test('mounted profile synthetic host blocks pending avatar work synchronously and ignores disposed completion', async () => {
+  const originalImage = globalThis.Image, originalCreate = URL.createObjectURL, originalRevoke = URL.revokeObjectURL;
+  let image;
+  globalThis.Image = class { constructor() { image = this; } set src(value) {} };
+  URL.createObjectURL = () => 'blob:pending'; URL.revokeObjectURL = () => {};
+  const host = await profileHost();
+  try {
+    const input = host.root.querySelector('.theater-avatar-editor').querySelector('input');
+    input.files = [{ type: 'image/png', size: 10 }]; input.onchange();
+    assert.equal(host.draft.dirty, true); assert.equal(host.draft.busy, true);
+    assert.equal(await host.draft.save(), false); assert.equal(await host.navigate('Save'), false);
+    assert.equal(host.calls.length, 0);
+    host.draft.discard(); assert.equal(host.draft.dirty, false); assert.equal(host.draft.busy, false);
+    image.onerror(); await settle(); assert.equal(host.draft.dirty, false);
+    host.cleanup(); assert.equal(host.registrations.at(-1), null);
+  } finally { host.cleanup(); globalThis.Image = originalImage; URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke; }
+});

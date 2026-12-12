@@ -78,7 +78,7 @@ function imagePaste({ root, label, locked, pick, status, accepts }) {
   };
   return { paste, target, invalidate, refresh() { paste.disabled = locked(); target.disabled = locked(); }, dispose() { alive = false; invalidate(); } };
 }
-function avatarEditor(value, name, disabled) {
+function avatarEditor(value, name, disabled, changed = () => {}) {
   let avatar = value || '', processing = false, revision = 0;
   const root = el('div', { className: 'theater-avatar-editor', tabindex: '0', 'aria-label': 'Avatar' });
   const preview = el('div', { className: 'theater-avatar-preview', 'aria-label': 'Avatar preview' });
@@ -96,13 +96,13 @@ function avatarEditor(value, name, disabled) {
   async function pick(file) {
     if (!file || disabled || processing) return;
     clipboard.invalidate();
-    const ticket = ++revision; processing = true; status.textContent = 'Processing image…'; refresh();
+    const ticket = ++revision; processing = true; status.textContent = 'Processing image…'; refresh(); changed();
     try { const next = await optimizeAvatar(file); if (ticket === revision) { avatar = next; status.textContent = ''; } }
     catch (error) { if (ticket === revision) status.textContent = error.message; }
-    finally { if (ticket === revision) { processing = false; refresh(); } }
+    finally { if (ticket === revision) { processing = false; refresh(); changed(); } }
   }
   choose.onclick = () => input.click();
-  remove.onclick = () => { clipboard.invalidate(); revision++; avatar = ''; status.textContent = ''; refresh(); };
+  remove.onclick = () => { clipboard.invalidate(); revision++; avatar = ''; status.textContent = ''; refresh(); changed(); };
   input.onchange = () => { void pick(input.files?.[0]); input.value = ''; };
   root.append(preview, el('div', { className: 'theater-avatar-controls' }, el('span', { text: 'Avatar' }), el('div', {}, choose, clipboard.paste, remove), input, clipboard.target, status)); refresh();
   return { root, value: () => avatar, ready: () => !processing, dispose() { clipboard.dispose(); revision++; } };
@@ -162,38 +162,93 @@ function referenceEditor({ api, fetchContent, path, roleId }) {
 }
 
 function message(error) { const code = error instanceof Error ? error.message : ''; const known = { role_in_use: 'This role still has conversations. Delete those conversations before deleting the role.', role_not_found: 'That role no longer exists.' }; return known[code] || (code ? code.replaceAll('_', ' ') : 'The role could not be saved.'); }
-function mountProfileSettings({ primary, overflow, api, fetchContent }) {
+function mountProfileSettings({ primary, overflow, api, fetchContent, setDraft }) {
   let reference, avatarControl;
   const controller = new AbortController(); let mounted = true; let profile = { name: '', profile: '', avatar: '' }; let busy = false; let loading = true; let feedback = ''; let failed = false;
+  let baseline = { ...profile }, readDraft = () => ({ ...profile }), saveEditor = async () => false;
+  const equal = (a, b) => a.name === b.name && a.profile === b.profile && (a.avatar || '') === (b.avatar || '');
+  const valid = value => value && typeof value.name === 'string' && !!value.name.trim() && value.name.trim().length <= 120 && typeof value.profile === 'string' && (value.avatar === undefined || typeof value.avatar === 'string');
+  const dirty = () => !equal(readDraft(), baseline) || (avatarControl ? !avatarControl.ready() : false);
+  function publishDraft() {
+    if (mounted && typeof setDraft === 'function') setDraft({
+      dirty: dirty(), busy: busy || loading || (avatarControl ? !avatarControl.ready() : false),
+      save: () => saveEditor(), discard: () => {
+        if (!mounted || busy || loading) return;
+        profile = { ...baseline }; feedback = ''; failed = false; render();
+      },
+    });
+  }
   const style = el('style', { text: styles }); const panel = el('section', { className: 'setting-section theater-profile-settings', 'aria-labelledby': 'theater-profile-heading' }); primary.replace([style, panel]); if (overflow) overflow.replace([]);
   const request = (path, init = {}) => api(path, { ...init, signal: controller.signal, headers: { ...(init.body ? { 'content-type': 'application/json' } : {}), ...(init.headers || {}) } });
-  function render() { if (!mounted) return; reference?.dispose(); avatarControl?.dispose(); reference = referenceEditor({ api: request, fetchContent, path: loading ? null : '/operator-profile/reference-image' }); const name = el('input', { id: 'theater-operator-name', name: 'name', type: 'text', required: '', maxlength: '120', autocomplete: 'nickname' }); name.value = profile.name; name.disabled = busy || loading; const context = el('textarea', { id: 'theater-operator-profile', name: 'profile', rows: '14', placeholder: '# About me\n\nContext Theater roles should know about me during fictional conversations.' }); context.value = profile.profile; context.disabled = busy || loading; const avatar = avatarControl = avatarEditor(profile.avatar, profile.name, busy || loading); const save = el('button', { type: 'submit', className: 'primary', text: busy ? 'Saving…' : 'Save profile' }); save.disabled = busy || loading; const form = el('form', { className: 'theater-profile-form' }, el('div', { className: 'theater-portrait-row' }, avatar.root, reference.root), el('label', { className: 'field', htmlFor: name.id }, document.createTextNode('Preferred name'), name, el('small', { className: 'settings-help', text: 'Used for your attribution and in role prompts inside Theater only.' })), el('label', { className: 'field', htmlFor: context.id }, document.createTextNode('Profile and context'), context, el('small', { className: 'settings-help', text: 'Optional Markdown about your character, preferences, relationships, or scene context. This is separate from your normal Burrow identity and agent profiles.' })), el('div', { className: 'theater-role-actions' }, el('p', { className: `theater-role-feedback${failed ? ' error' : ''}`, role: failed ? 'alert' : 'status', 'aria-live': 'polite', text: feedback }), el('div', {}, save))); form.onsubmit = async event => { event.preventDefault(); if (!form.reportValidity() || !avatar.ready()) return; profile = { name: name.value, profile: context.value, avatar: avatar.value() }; busy = true; failed = false; feedback = 'Saving profile…'; render(); try { const result = await request('/operator-profile', { method: 'PUT', body: JSON.stringify({ name: name.value.trim(), profile: context.value.trim(), avatar: avatar.value() }) }); if (!result?.operatorProfile) throw new Error('invalid_operator_profile_response'); profile = result.operatorProfile; feedback = 'Theater operator profile saved.'; } catch (error) { feedback = message(error); failed = true; } finally { busy = false; render(); } }; panel.replaceChildren(el('h2', { id: 'theater-profile-heading', text: 'Theater operator profile' }), el('p', { className: 'settings-description', text: 'Choose how Theater roles know and address you. This profile belongs only to Theater and does not change your normal Burrow identity.' }), form); }
-  async function load() { render(); try { const result = await request('/bootstrap'); if (!result?.operatorProfile) throw new Error('invalid_bootstrap_response'); profile = result.operatorProfile; } catch (error) { if (!controller.signal.aborted) { feedback = message(error); failed = true; } } finally { loading = false; render(); } }
-  void load(); return () => { mounted = false; reference?.dispose(); avatarControl?.dispose(); controller.abort(); panel.remove(); style.remove(); };
+  function render() { if (!mounted) return; reference?.dispose(); avatarControl?.dispose(); reference = referenceEditor({ api: request, fetchContent, path: loading ? null : '/operator-profile/reference-image' }); const name = el('input', { id: 'theater-operator-name', name: 'name', type: 'text', required: '', maxlength: '120', autocomplete: 'nickname' }); name.value = profile.name; name.disabled = busy || loading; const context = el('textarea', { id: 'theater-operator-profile', name: 'profile', rows: '14', placeholder: '# About me\n\nContext Theater roles should know about me during fictional conversations.' }); context.value = profile.profile; context.disabled = busy || loading; const avatar = avatarControl = avatarEditor(profile.avatar, profile.name, busy || loading, publishDraft); const save = el('button', { type: 'submit', className: 'primary', text: busy ? 'Saving…' : 'Save profile' }); save.disabled = busy || loading; const form = el('form', { className: 'theater-profile-form' }, el('div', { className: 'theater-portrait-row' }, avatar.root, reference.root), el('label', { className: 'field', htmlFor: name.id }, document.createTextNode('Preferred name'), name, el('small', { className: 'settings-help', text: 'Used for your attribution and in role prompts inside Theater only.' })), el('label', { className: 'field', htmlFor: context.id }, document.createTextNode('Profile and context'), context, el('small', { className: 'settings-help', text: 'Optional Markdown about your character, preferences, relationships, or scene context. This is separate from your normal Burrow identity and agent profiles.' })), el('div', { className: 'theater-role-actions' }, el('p', { className: `theater-role-feedback${failed ? ' error' : ''}`, role: failed ? 'alert' : 'status', 'aria-live': 'polite', text: feedback }), el('div', {}, save))); readDraft = () => ({ name: name.value, profile: context.value, avatar: avatar.value() });
+    name.oninput = context.oninput = publishDraft;
+    saveEditor = async () => {
+      if (!mounted || busy || loading || !avatar.ready() || !form.reportValidity() || !valid(readDraft())) return false;
+      const submitted = readDraft(); profile = submitted; busy = true; failed = false; feedback = 'Saving profile…'; render();
+      let saved = false;
+      try {
+        const result = await request('/operator-profile', { method: 'PUT', body: JSON.stringify({ ...submitted, name: submitted.name.trim(), profile: submitted.profile.trim() }) });
+        if (!mounted) return false;
+        if (!valid(result?.operatorProfile)) throw new Error('invalid_operator_profile_response');
+        const latest = readDraft();
+        baseline = { ...result.operatorProfile };
+        profile = equal(latest, submitted) ? { ...baseline } : latest;
+        feedback = 'Theater operator profile saved.'; saved = true;
+      } catch (error) { if (mounted) { profile = readDraft(); feedback = message(error); failed = true; } }
+      finally { busy = false; if (mounted) render(); }
+      return mounted && saved && !dirty();
+    };
+    form.onsubmit = event => { event.preventDefault(); void saveEditor(); }; panel.replaceChildren(el('h2', { id: 'theater-profile-heading', text: 'Theater operator profile' }), el('p', { className: 'settings-description', text: 'Choose how Theater roles know and address you. This profile belongs only to Theater and does not change your normal Burrow identity.' }), form); publishDraft(); }
+  async function load() { render(); try { const result = await request('/bootstrap'); if (!mounted) return; if (!valid(result?.operatorProfile)) throw new Error('invalid_bootstrap_response'); profile = { ...result.operatorProfile }; baseline = { ...profile }; } catch (error) { if (!controller.signal.aborted) { feedback = message(error); failed = true; } } finally { loading = false; render(); } }
+  void load(); return () => { mounted = false; reference?.dispose(); avatarControl?.dispose(); controller.abort(); if (typeof setDraft === 'function') setDraft(null); panel.remove(); style.remove(); };
 }
 function summary(soul) { const line = String(soul || '').split('\n').map((item) => item.trim()).find((item) => item && !item.startsWith('#')); return line || 'SOUL role'; }
 
-export function mountSettings({ section, primary, overflow, api, fetchContent }) {
+export function mountSettings({ section, primary, overflow, api, fetchContent, setDraft }) {
   let reference, avatarControl;
-  if (section === 'profile') return mountProfileSettings({ primary, overflow, api, fetchContent });
+  if (section === 'profile') return mountProfileSettings({ primary, overflow, api, fetchContent, setDraft });
   if (section !== 'roles') return;
   const controller = new AbortController(); let mounted = true; let roles = []; let selectedId = ''; let loading = true; let busy = false; let feedback = ''; let failed = false; let roleDraft = null; let forgeImages = { available: false, reason: 'Forge images are unavailable.' };
   const style = el('style', { text: styles }); const panel = el('section', { className: 'setting-section theater-role-settings', 'aria-labelledby': 'theater-roles-heading' }); const inventory = el('div', { className: 'theater-role-settings' });
   primary.replace([style, panel]); if (overflow) overflow.replace(inventory);
   const request = (path, init = {}) => api(path, { ...init, signal: controller.signal, headers: { ...(init.body ? { 'content-type': 'application/json' } : {}), ...(init.headers || {}) } });
+  let hasUnsavedRoleChanges = () => false;
+  let captureRoleDraft = () => false;
   const selected = () => roles.find((item) => item.id === selectedId) || null;
   const blank = () => { selectedId = ''; roleDraft = null; feedback = ''; failed = false; render(); };
-  async function save(name, soul, allowForgeImages, avatar) {
-    roleDraft = { name, soul, allowForgeImages, avatar }; const current = selected(); busy = true; feedback = 'Saving role…'; failed = false; render();
+  let readDraft = () => null, saveEditor = async () => false;
+  function publishDraft() {
+    if (mounted && typeof setDraft === 'function') setDraft({
+      dirty: hasUnsavedRoleChanges(), busy: busy || loading || (avatarControl ? !avatarControl.ready() : false),
+      save: () => saveEditor(), discard: () => {
+        if (!mounted || busy || loading) return;
+        roleDraft = null; feedback = ''; failed = false; render();
+      },
+    });
+  }
+  async function save(draft) {
+    roleDraft = draft; const current = selected(); busy = true; feedback = 'Saving role…'; failed = false; render();
+    let saved = false;
     try {
-      const result = await request(current ? `/roles/${current.id}` : '/roles', { method: current ? 'PUT' : 'POST', body: JSON.stringify({ name, soul, allowForgeImages, avatar }) });
-      if (!result?.role) throw new Error('invalid_role_response');
-      roles = current ? roles.map((item) => item.id === current.id ? result.role : item) : [...roles, result.role]; selectedId = result.role.id; roleDraft = null; feedback = `${result.role.name} saved.`;
-    } catch (error) { feedback = message(error); failed = true; }
-    finally { busy = false; render(); }
+      const payload = { ...draft, name: draft.name.trim(), soul: draft.soul.trim() };
+      const result = await request(current ? `/roles/${current.id}` : '/roles', { method: current ? 'PUT' : 'POST', body: JSON.stringify(payload) });
+      if (!mounted) return false;
+      const role = result?.role;
+      if (!role || typeof role.id !== 'string' || !role.id || (current && role.id !== current.id)
+        || typeof role.name !== 'string' || !role.name.trim() || typeof role.soul !== 'string' || !role.soul.trim()
+        || (role.avatar !== undefined && typeof role.avatar !== 'string')
+        || (role.allowForgeImages !== undefined && typeof role.allowForgeImages !== 'boolean')) throw new Error('invalid_role_response');
+      const latest = readDraft();
+      roleDraft = JSON.stringify(latest) === JSON.stringify(draft) ? null : latest;
+      roles = current ? roles.map((item) => item.id === current.id ? role : item) : [...roles, role];
+      selectedId = role.id; feedback = `${role.name} saved.`; saved = true;
+    } catch (error) { if (mounted) { roleDraft = readDraft(); feedback = message(error); failed = true; } }
+    finally { busy = false; if (mounted) render(); }
+    return mounted && saved && !hasUnsavedRoleChanges();
   }
   async function remove(role) {
     if (!confirm(`Delete “${role.name}”? This cannot be undone.`)) return;
+    if (!captureRoleDraft()) return;
     busy = true; feedback = 'Deleting role…'; failed = false; render();
     try { await request(`/roles/${role.id}`, { method: 'DELETE' }); roles = roles.filter((item) => item.id !== role.id); if (selectedId === role.id) { selectedId = ''; roleDraft = null; } feedback = `${role.name} deleted.`; }
     catch (error) { feedback = message(error); failed = true; }
@@ -204,7 +259,7 @@ export function mountSettings({ section, primary, overflow, api, fetchContent })
     if (loading) list.append(el('p', { className: 'theater-role-empty', text: 'Loading roles…' }));
     else if (!roles.length) list.append(el('p', { className: 'theater-role-empty', text: 'No SOUL roles yet.' }));
     else for (const role of roles) {
-      const choose = button('', 'theater-role-select'); choose.setAttribute('aria-pressed', role.id === selectedId ? 'true' : 'false'); choose.disabled = busy; choose.append(el('strong', { text: role.name }), el('small', { text: summary(role.soul) })); choose.onclick = () => { selectedId = role.id; roleDraft = null; feedback = ''; failed = false; render(); };
+      const choose = button('', 'theater-role-select'); choose.setAttribute('aria-pressed', role.id === selectedId ? 'true' : 'false'); choose.disabled = busy; choose.append(el('strong', { text: role.name }), el('small', { text: summary(role.soul) })); choose.onclick = () => { if (selectedId === role.id) return; if (hasUnsavedRoleChanges() && !confirm('Discard unsaved role changes and select another role?')) return; selectedId = role.id; roleDraft = null; feedback = ''; failed = false; render(); };
       const removeButton = button('×', 'theater-role-delete'); removeButton.setAttribute('aria-label', `Delete ${role.name}`); removeButton.disabled = busy; removeButton.onclick = () => remove(role);
       list.append(el('article', { className: `theater-role-card${role.id === selectedId ? ' active' : ''}` }, choose, removeButton));
     }
@@ -218,13 +273,40 @@ export function mountSettings({ section, primary, overflow, api, fetchContent })
     const name = el('input', { id: 'theater-role-name', name: 'name', type: 'text', required: '', maxlength: '120', autocomplete: 'off' }); name.value = roleDraft?.name ?? current?.name ?? ''; name.disabled = busy;
     const soul = el('textarea', { id: 'theater-role-soul', name: 'soul', required: '', rows: '16', placeholder: '# SOUL\n\nWho this role is, how they speak, what they value, and the boundaries of the fiction.' }); soul.value = roleDraft?.soul ?? current?.soul ?? ''; soul.disabled = busy;
     const forgeInput = el('input', { id: 'theater-role-forge-images', name: 'allowForgeImages', type: 'checkbox', 'aria-describedby': 'theater-role-forge-help' }); forgeInput.checked = (roleDraft ?? current)?.allowForgeImages === true; forgeInput.disabled = busy || forgeImages.available !== true; const forgeHelp = forgeImages.available === true ? 'Let this role optionally illustrate its own Theater replies.' : forgeImages.reason || 'Forge images are unavailable.';
-    const avatar = avatarControl = avatarEditor((roleDraft ?? current)?.avatar, name.value, busy || loading);
-    const create = button('New role', 'secondary'); create.disabled = busy; create.onclick = blank;
+    const avatar = avatarControl = avatarEditor((roleDraft ?? current)?.avatar, name.value, busy || loading, publishDraft);
+    hasUnsavedRoleChanges = () => {
+      const baseline = current || { name: '', soul: '', allowForgeImages: false, avatar: '' };
+      return name.value !== baseline.name || soul.value !== baseline.soul
+        || forgeInput.checked !== (baseline.allowForgeImages === true)
+        || avatar.value() !== (baseline.avatar || '') || !avatar.ready();
+    };
+    const create = button('New role', 'secondary'); create.disabled = busy; create.onclick = () => {
+      if (hasUnsavedRoleChanges() && !confirm('Discard unsaved role changes and start a new role?')) return;
+      blank();
+    };
     const saveButton = el('button', { type: 'submit', className: 'primary', text: busy ? 'Saving…' : current ? 'Save role' : 'Create role' }); saveButton.disabled = busy || loading;
     const form = el('form', { className: 'theater-role-form' }, el('div', { className: 'theater-portrait-row' }, avatar.root, reference.root), el('label', { className: 'field', htmlFor: name.id }, document.createTextNode('Role name'), name), el('label', { className: 'field', htmlFor: soul.id }, document.createTextNode('SOUL'), soul, el('small', { className: 'settings-help', text: 'Use the same SOUL-style Markdown you use for a Burrow agent. Theater adds only the fictional boundary; it does not add tools or operational context.' })), el('label', { className: 'theater-forge-setting', htmlFor: forgeInput.id, title: forgeHelp }, forgeInput, el('span', {}, el('strong', { text: 'Allow Forge images' }), el('small', { id: 'theater-role-forge-help', text: forgeHelp }))), el('div', { className: 'theater-role-actions' }, el('p', { className: `theater-role-feedback${failed ? ' error' : ''}`, role: failed ? 'alert' : 'status', 'aria-live': 'polite', text: feedback }), el('div', {}, create, saveButton)));
-    form.onsubmit = (event) => { event.preventDefault(); if (!form.reportValidity() || !avatar.ready()) return; void save(name.value.trim(), soul.value.trim(), forgeInput.checked, avatar.value()); };
+    captureRoleDraft = () => {
+      if (!avatar.ready()) {
+        feedback = 'Wait for the avatar image to finish processing before deleting a role.'; failed = true;
+        const notice = form.querySelector('.theater-role-feedback');
+        notice.textContent = feedback; notice.className = 'theater-role-feedback error'; notice.setAttribute('role', 'alert');
+        return false;
+      }
+      roleDraft = { name: name.value, soul: soul.value, allowForgeImages: forgeInput.checked, avatar: avatar.value() };
+      return true;
+    };
+    readDraft = () => ({ name: name.value, soul: soul.value, allowForgeImages: forgeInput.checked, avatar: avatar.value() });
+    name.oninput = soul.oninput = forgeInput.onchange = publishDraft;
+    saveEditor = async () => {
+      if (!mounted || busy || loading || !avatar.ready() || !form.reportValidity()
+        || !name.value.trim() || name.value.trim().length > 120 || !soul.value.trim()) return false;
+      return save(readDraft());
+    };
+    form.onsubmit = event => { event.preventDefault(); void saveEditor(); };
     panel.replaceChildren(el('h2', { id: 'theater-roles-heading', text: current ? `Edit ${current.name}` : 'New role' }), el('p', { className: 'settings-description', text: 'A Theater role is a name and a SOUL. Conversations use this identity without Burrow tools, workspace context, or operational instructions.' }), form);
     renderInventory();
+    publishDraft();
   }
   async function load() {
     render();
@@ -233,5 +315,5 @@ export function mountSettings({ section, primary, overflow, api, fetchContent })
     finally { loading = false; render(); }
   }
   void load();
-  return () => { mounted = false; reference?.dispose(); avatarControl?.dispose(); controller.abort(); panel.remove(); style.remove(); inventory.remove(); };
+  return () => { mounted = false; reference?.dispose(); avatarControl?.dispose(); controller.abort(); if (typeof setDraft === 'function') setDraft(null); panel.remove(); style.remove(); inventory.remove(); };
 }
