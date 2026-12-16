@@ -7,7 +7,7 @@ const IMAGE_DIRECTIVE = Object.freeze({
   close: ' -->',
   prompt: `# Optional image direction\nYou may request one image for your reply. This is not a tool call. If an image would genuinely add to the scene, append exactly one directive on its own final line using this exact form:\n<!-- BURROW_FORGE_IMAGE {\"prompt\":\"A complete standalone image prompt\"} -->\nThe JSON must contain only the string key \"prompt\". Do not mention the directive or image generation in your prose. Omit it entirely when an image would not help.`
 });
-const MAX = Object.freeze({ name: 120, soul: Infinity, profile: Infinity, message: Infinity, imagePrompt: Infinity, transcript: Infinity, outputTokens: Infinity, prompt: Infinity });
+const MAX = Object.freeze({ sceneTitle: 120, soul: Infinity, profile: Infinity, message: Infinity, imagePrompt: Infinity, transcript: Infinity, outputTokens: Infinity, prompt: Infinity });
 const DEFAULT_ROLE = Object.freeze({
   id: 'house-goblin',
   name: 'The House Goblin',
@@ -92,7 +92,7 @@ function validateRole(body, existing = {}) {
   const allowForgeImages = body.allowForgeImages === undefined ? existing.allowForgeImages === true : body.allowForgeImages;
   if (typeof allowForgeImages !== 'boolean') fail('allow_forge_images_invalid');
   return {
-    name: text(body.name ?? existing.name, 'name', MAX.name, { required: true }),
+    name: text(body.name ?? existing.name, 'name', Infinity, { required: true }),
     soul: text(body.soul ?? existing.soul, 'soul', MAX.soul, { required: true }),
     allowForgeImages,
     avatar: validateAvatar(body.avatar === undefined ? existing.avatar : body.avatar)
@@ -107,9 +107,24 @@ function normalizeConversation(conversation) {
     messages: (conversation.messages || []).map((message) =>
       message.role === 'assistant' && !message.roleId ? { ...message, roleId: conversation.roleId || roleIds[0] } : message) };
 }
+// A failed legacy cast never committed these replies to the scene. Keep them
+// separate from the import receipt and from all future model context.
+function* recoveredDialogue(conversation) {
+  for (const message of conversation.messages || []) {
+    if (message.type !== 'text_generation' || message.status !== 'failed') continue;
+    const replies = message.turnSnapshot?.completedMessages;
+    if (!Array.isArray(replies)) continue;
+    for (const reply of replies) {
+      if (reply?.role !== 'assistant' || reply.type || typeof reply.content !== 'string' || !reply.content) continue;
+      const speaker = [reply.roleName, reply.roleId].find(value => typeof value === 'string' && value);
+      yield { speaker: speaker || 'Assistant', content: reply.content };
+    }
+  }
+}
 function publicConversation(conversation) {
   const { coreTurns, coreCreateRequest, coreConfigPending, coreAttemptCursor, coreMigrationIntent, ...visible } = conversation;
-  return { ...visible, messages: (conversation.messages || []).filter(message => message.type === 'forge_image').map(({ generationRequest, turnSnapshot, referenceImages, ...message }) => ({ ...message, ...(message.coreTurnId ? { afterTurnId: message.coreTurnId } : {}) })) };
+  return { ...visible, ...(!recoveredDialogue(conversation).next().done ? { hasRecoveredDialogue: true } : {}),
+    messages: (conversation.messages || []).filter(message => message.type === 'forge_image').map(({ generationRequest, turnSnapshot, referenceImages, ...message }) => ({ ...message, ...(message.coreTurnId ? { afterTurnId: message.coreTurnId } : {}) })) };
 }
 function generationPending(conversation) {
   return conversation.messages.some((message) => message.type === 'text_generation' && message.status === 'pending');
@@ -120,19 +135,21 @@ function workPending(conversation) {
 function validateOperatorProfile(body, existing = {}) {
   if (!plain(body) || Object.keys(body).some((key) => !['name', 'profile', 'avatar'].includes(key))) fail('operator_profile_invalid');
   return {
-    name: text(body.name ?? existing.name, 'operator_name', MAX.name, { required: true }),
+    name: text(body.name ?? existing.name, 'operator_name', Infinity, { required: true }),
     profile: text(body.profile ?? existing.profile, 'operator_profile', MAX.profile),
     avatar: validateAvatar(body.avatar === undefined ? existing.avatar : body.avatar)
   };
 }
+const titleSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 function fallbackTitle(roles, timestamp) {
   const suffix = ` · ${timestamp.replace('T', ' ').replace('Z', ' UTC')}`;
   const cast = roles.map((role) => role?.name).filter(Boolean).join(', ') || 'New conversation';
-  if (cast.length + suffix.length <= MAX.name) return `${cast}${suffix}`;
-  const available = Math.max(1, MAX.name - suffix.length - 1);
-  return `${cast.slice(0, available).trimEnd()}…${suffix}`;
+  if (cast.length + suffix.length <= MAX.sceneTitle) return `${cast}${suffix}`;
+  const available = Math.max(1, MAX.sceneTitle - suffix.length - 1);
+  const cutoff = titleSegmenter.segment(cast).containing(available).index;
+  // Trimming individual code units here can remove a space inside a grapheme.
+  return `${cast.slice(0, cutoff)}…${suffix}`;
 }
-const titleSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 function automaticTitle(content) {
   const normalized = String(content || '').replace(/[`*_>#~\[\]()]/g, ' ').replace(/\s+/g, ' ').trim();
   if (normalized.length <= 80) return normalized;
@@ -162,7 +179,7 @@ function parseImageDirective(value) {
     if (!plain(parsed) || Object.keys(parsed).length !== 1 || typeof parsed.prompt !== 'string') return { content: source.trim(), prompt: null };
     const prompt = parsed.prompt.trim();
     if (!prompt || prompt.length > MAX.imagePrompt) return { content: source.trim(), prompt: null };
-    return { content: source.slice(0, match.index).trim(), prompt };
+    return { content: source.slice(0, match.index).trim(), prompt, displaySuffixToHide: source.slice(match.index) };
   } catch { return { content: source.trim(), prompt: null }; }
 }
 function projectImageJob(message, job) {
@@ -182,7 +199,7 @@ function validateConversation(body, existing = {}) {
   if (effort != null && (typeof effort !== 'string' || !['off', 'minimal', 'low', 'medium', 'high', 'ultra', 'xhigh', 'max'].includes(effort))) fail('model_reasoning_effort_invalid');
   const temperature = body.temperature === undefined ? existing.temperature : body.temperature;
   if (temperature != null && (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 2)) fail('model_temperature_invalid');
-  const title = body.title === undefined ? text(existing.title, 'title', MAX.name) : text(body.title, 'title', MAX.name, { required: true });
+  const title = body.title === undefined ? text(existing.title, 'title', MAX.sceneTitle) : text(body.title, 'title', MAX.sceneTitle, { required: true });
   return {
     roleIds, roleId: roleIds[0],
     connectionId: text(body.connectionId ?? existing.connectionId, 'connection_id', 128, { required: true }),
@@ -401,6 +418,18 @@ export async function activate(context) {
     await ensureCore(conversation);
     if (!conversation.coreConversationId || conversation.deletionPending) return;
     await resumeAdmissions(conversation);
+    // Earlier settled cards predate display metadata. Read the original once;
+    // never infer the raw suffix by reserializing a normalized image prompt.
+    for (const card of conversation.messages) {
+      if (card.type !== 'forge_image' || !card.coreTurnId || card.id !== `core-image-${card.coreTurnId}` ||
+          card.displaySuffixToHide !== undefined) continue;
+      try {
+        const { turn } = await core({ operation: 'status', conversationId: conversation.coreConversationId, turnId: card.coreTurnId });
+        if (turn.id !== card.coreTurnId || turn.status !== 'succeeded') continue;
+        const parsed = parseImageDirective(turn.answerText);
+        card.displaySuffixToHide = parsed.prompt && parsed.prompt === card.prompt ? parsed.displaySuffixToHide : null;
+      } catch { /* Missing history must not block reconciliation of other turns. */ }
+    }
     // Core retries are admitted by the shared chat UI. Discover them using the
     // forward admission cursor so successful retries retain Forge behavior too.
     for (;;) {
@@ -427,7 +456,7 @@ export async function activate(context) {
         if (parsed.prompt && !conversation.messages.some(item => item.id === `core-image-${turn.id}`)) {
           const timestamp = now();
           conversation.messages.push({ id: `core-image-${turn.id}`, type: 'forge_image', role: 'assistant', coreTurnId: turn.id,
-            roleId: member.id, roleName: member.name, content: '', prompt: parsed.prompt,
+            roleId: member.id, roleName: member.name, content: '', prompt: parsed.prompt, displaySuffixToHide: parsed.displaySuffixToHide,
             ...(batch.referenceImages.length ? { referenceImages: batch.referenceImages } : {}),
             status: 'pending', jobId: null, previewUrl: null, error: null, createdAt: timestamp, updatedAt: timestamp });
         }
@@ -781,6 +810,11 @@ export async function activate(context) {
     return response(200, { ok: true, conversation: publicConversation(conversation) });
   });
   context.api.post('/conversations/:id/forge/reconcile', reconcileForge);
+  context.api.get('/conversations/:id/recovered-dialogue', route(async ({ params }) => {
+    const conversation = (await readConversations()).find(item => item.id === id(params.id));
+    if (!conversation || conversation.deletionPending) fail('conversation_not_found', 404);
+    return response(200, { ok: true, replies: [...recoveredDialogue(conversation)] });
+  }));
   const forgeProjection = route(async ({ params }) => {
     const conversation = (await readConversations()).find(item => item.id === id(params.id));
     if (!conversation) fail('conversation_not_found', 404);

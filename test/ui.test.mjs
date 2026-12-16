@@ -32,12 +32,13 @@ test.afterEach(()=>{for(const cleanup of controlCleanups.splice(0))cleanup();del
 const bootstrap={ok:true,operatorProfile:{name:'Rob',profile:'# Player\nLikes goblin theater.'},forgeImages:{available:true},operator:{name:'Rob',avatar:'R'},models:[{connectionId:'local',model:'stheno',provider:'ollama'}],roles:[{id:'house-goblin',name:'House Goblin',soul:'# SOUL\nA charismatic host.',avatar:'H',allowForgeImages:false}],conversations:[]};
 
 for (const section of ['profile', 'roles']) {
-  test(`${section} prompt editor saves and reloads complete text beyond its former character cap`, async () => {
+  test(`${section} editor saves and reloads complete names and prompt text beyond former caps`, async () => {
     const root = new FakeNode('div');
     let saved = structuredClone(bootstrap);
     const key = section === 'profile' ? 'profile' : 'soul';
     // Boundary probes for the removed caps, not new validation limits.
     const content = section === 'profile' ? `Player context\n${'p'.repeat(24007)}` : `# SOUL\n${'🧪'.repeat(24007)}`;
+    const name = `The ${'🪶'.repeat(60)} Keeper of the Stacks`;
     const writes = [];
     const mount = () => mountSettings({
       section,
@@ -57,19 +58,23 @@ for (const section of ['profile', 'roles']) {
       await settle();
       const editor = () => descendants(root).find(node => node.attributes.get('name') === key);
       assert.equal(editor().attributes.has('maxlength'), false);
-      assert.equal(descendants(root).find(node => node.attributes.get('name') === 'name').attributes.get('maxlength'), '120');
+      const nameField = () => descendants(root).find(node => node.attributes.get('name') === 'name');
+      assert.equal(nameField().attributes.has('maxlength'), false);
+      nameField().value = name;
       if (section === 'roles') assert.equal(editor().attributes.has('required'), true);
       editor().value = content;
       descendants(root).find(node => node.tagName === 'FORM').onsubmit({ preventDefault() {} });
       await settle();
       assert.equal(writes.length, 1);
       assert.equal(writes[0].value[key], content);
+      assert.equal(writes[0].value.name, name);
       assert.equal(editor().value, content);
       cleanup();
       cleanup = mount();
       await settle();
       assert.equal(editor().value, content);
       assert.equal(editor().attributes.has('maxlength'), false);
+      assert.equal(nameField().value, name);
     } finally { cleanup(); }
   });
 }
@@ -719,4 +724,19 @@ test('mounted profile synthetic host blocks pending avatar work synchronously an
     image.onerror(); await settle(); assert.equal(host.draft.dirty, false);
     host.cleanup(); assert.equal(host.registrations.at(-1), null);
   } finally { host.cleanup(); globalThis.Image = originalImage; URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke; }
+});
+
+test('recovered dialogue is read only, lazy and separate from shared chat',async t=>{
+ const root=new FakeNode('div'),chat=sharedChat(),clock=timersFixture(t),reads=[];
+ const content='<b>literal</b> 🐲\n  ';
+ mountControl({root,chat,api:async path=>{
+  if(path==='/bootstrap')return {...bootstrap,conversations:[scene('legacy',{hasRecoveredDialogue:true})]};
+  reads.push(path);return {replies:[{speaker:'Mara',content}]};
+ }});await settle();
+ const panel=root.querySelector('.theater-recovered');assert.ok(panel);assert.deepEqual(reads,[]);
+ panel.open=true;await panel.ontoggle();await clock.refresh();
+ assert.equal(root.querySelector('.theater-recovered'),panel);
+ assert.ok(panel.textContent.endsWith('Mara'+content));
+ assert.deepEqual(reads,['/conversations/legacy/recovered-dialogue']);
+ assert.doesNotMatch(JSON.stringify(chat.mounts[0].options),/literal/);
 });

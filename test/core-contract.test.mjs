@@ -93,10 +93,11 @@ test('SERVICE integration: Theater routes + actual Core service/PostgreSQL/provi
       for (const name of ['server', 'ui', 'burrow.mod.json']) await fs.cp(path.join(theaterRoot, name), path.join(destination, name), { recursive: true });
       const [mod] = await discoverMods({ runtimeRoot: fixture.root, logger: { warn() {} } });
       assert.equal(mod.id, 'burrow-theater'); assert.notEqual(mod.status, 'failed', mod.error);
-      const storage = new Map();
+      const { PostgresModSettingsStore, POSTGRES_MOD_SCHEMA_SQL } = await import(pathToFileURL(path.join(coreRoot, 'src/postgres-mod-store.mjs')));
+      await fixture.pool.query(POSTGRES_MOD_SCHEMA_SQL);
+      const storage = new PostgresModSettingsStore({ modId: mod.id, pool: fixture.pool, key: fixture.encryptionKey });
       const host = startModHost({ mod, store: {
-        get: async (key, fallback) => storage.has(key) ? storage.get(key) : fallback,
-        set: async (key, value) => storage.set(key, value), delete: async key => storage.delete(key),
+        get: storage.get.bind(storage), set: storage.set.bind(storage), delete: storage.delete.bind(storage),
         getSecret: async () => null, hasSecret: async () => false, close: async () => {},
       }, logger: { debug() {}, info() {}, warn() {}, error() {} }, capabilities: {
         listModels: async () => [{ ...selection }],
@@ -109,7 +110,15 @@ test('SERVICE integration: Theater routes + actual Core service/PostgreSQL/provi
           assert.ok(entry, routePath);
           return host.invoke(entry.routeId, { auth: { enabled: false }, body, params, query: {}, headers: {}, method, path: routePath });
         };
-        const created = await invoke('POST', '/conversations', { roleIds: ['house-goblin'], ...selection });
+        const name = 'Keeper ' + '👩‍💻'.repeat(26) + ' 雪';
+        const playerName = 'Player ' + '🪶'.repeat(60) + ' 尾';
+        const role = await invoke('POST', '/roles', { name, soul: 'Keep the key.' });
+        assert.equal(role.status, 201, JSON.stringify(role.body));
+        const player = await invoke('PUT', '/operator-profile', { name: playerName });
+        assert.equal(player.status, 200, JSON.stringify(player.body));
+        assert.equal((await storage.get('roles')).find(entry => entry.id === role.body.role.id).name, name);
+        assert.equal((await storage.get('operatorProfile')).name, playerName);
+        const created = await invoke('POST', '/conversations', { roleIds: [role.body.role.id], ...selection });
         assert.equal(created.status, 201, JSON.stringify(created.body));
         const scene = created.body.conversation;
         const body = { content: 'Hosted scene.', idempotencyKey: 'hosted-once' };
@@ -117,7 +126,14 @@ test('SERVICE integration: Theater routes + actual Core service/PostgreSQL/provi
         assert.equal(result.status, 202, JSON.stringify(result.body));
         assert.deepEqual((await invoke('POST', '/conversations/:id/turn', body, { id: scene.id })).body.turns, result.body.turns);
         await until(async () => (await service.request('burrow-theater', { operation: 'status', conversationId: scene.coreConversationId, turnId: result.body.turns[0].id })).turn.status === 'succeeded');
-        assert.equal((await invoke('GET', '/bootstrap')).body.conversations[0].coreConversationId, scene.coreConversationId);
+        const reopened = (await invoke('GET', '/bootstrap')).body;
+        assert.equal(reopened.conversations[0].coreConversationId, scene.coreConversationId);
+        assert.equal(reopened.roles.find(entry => entry.id === role.body.role.id).name, name);
+        assert.equal(reopened.operator.name, playerName);
+        assert.equal(result.body.turns[0].speakerId, role.body.role.id);
+        const prompt = JSON.stringify(fixture.prompts.at(-1));
+        assert.ok(prompt.includes(`Reply only as ${name}.`));
+        assert.ok(prompt.includes(playerName));
       } finally { await host.close(); }
     });
     assert.deepEqual((await fixture.stores.agents.list()).map(agent => agent.id), ['a']);

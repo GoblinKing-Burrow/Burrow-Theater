@@ -60,6 +60,11 @@ test('MOCK Core/Forge: terminal reply produces one durable image and gallery pub
   assert.equal(f.images.length, 1); assert.equal(f.images[0].prompt, 'Emerald gates');
   const cards = f.settings.get('conversations')[0].messages; assert.equal(cards.length, 1); assert.equal(cards[0].galleryPublished, true);
   const projection = (await f.invoke('GET', '/bootstrap')).body.conversations[0].messages;
+  assert.equal(projection[0].displaySuffixToHide, turn.answerText.slice('The gate opens.'.length));
+  delete cards[0].displaySuffixToHide;
+  const restored = (await f.invoke('GET', '/bootstrap')).body.conversations[0].messages;
+  assert.equal(restored[0].displaySuffixToHide, projection[0].displaySuffixToHide);
+  assert.equal(turn.answerText, 'The gate opens.' + projection[0].displaySuffixToHide);
   assert.equal(projection[0].coreTurnId, turn.id); assert.equal(projection[0].afterTurnId, turn.id); assert.equal(f.images.length, 1);
 });
 
@@ -377,4 +382,80 @@ test('MOCK Core: oversized image rejection preserves an explicit Core HTTP statu
     return core.request(input);
   } }), core = mockCore(), c = (await create(f)).body.conversation;
   assert.equal((await send(f, c.id)).status, 422);
+});
+
+test('long Theater display names survive save, reopen and cast admission without becoming IDs', async t => {
+  const core = mockCore(), f = await theaterFixture(t, core);
+  const roleName = 'Archivist ' + '界'.repeat(77) + '👩‍💻' + ' of the Winter Court'.repeat(4);
+  const operatorName = 'Player ' + '🪶'.repeat(60) + ' 尾';
+  const created = await f.invoke('POST', '/roles', { name: roleName, soul: 'Keep the key.' });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const { id: roleId } = created.body.role;
+  assert.equal(created.body.role.name, roleName);
+  const profile = await f.invoke('PUT', '/operator-profile', { name: operatorName, profile: 'Here to borrow a book.' });
+  assert.equal(profile.status, 200, JSON.stringify(profile.body));
+  assert.equal(profile.body.operatorProfile.name, operatorName);
+  assert.equal((await f.invoke('PUT', '/roles/:id', { name: '   ' }, roleId)).body.error, 'name_invalid');
+  assert.equal((await f.invoke('PUT', '/operator-profile', { name: '   ' })).body.error, 'operator_name_invalid');
+  const made = await f.invoke('POST', '/conversations', { roleIds: [roleId], connectionId: 'local', model: 'fiction' });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const { id, title } = made.body.conversation;
+  assert.match(title, /… · .* UTC$/u);
+  assert.equal(title.split('…')[0], 'Archivist ' + '界'.repeat(77));
+  assert.ok(title.length <= 120 && title.isWellFormed());
+  assert.equal((await send(f, id)).status, 202);
+  const [turn] = core.turns.values();
+  assert.equal(turn.speakerId, roleId);
+  assert.ok(turn.instructions.includes(`Reply only as ${roleName}.`));
+  assert.ok(turn.instructions.includes(operatorName));
+  await f.stop();
+  const reopened = await theaterFixture(t, { ...core, settings: f.settings });
+  const { body } = await reopened.invoke('GET', '/bootstrap');
+  assert.equal(body.roles.find(role => role.id === roleId).name, roleName);
+  assert.equal(body.operatorProfile.name, operatorName);
+  assert.equal(body.operator.name, operatorName);
+  assert.deepEqual(body.conversations.find(scene => scene.id === id).roleIds, [roleId]);
+});
+
+
+test('fallback title preserves whitespace that is part of a retained grapheme', async t => {
+  const f = await theaterFixture(t, mockCore());
+  const prefix = 'A'.repeat(85) + '\u0600 ';
+  const { body: { role } } = await f.invoke('POST', '/roles', { name: prefix + '👩‍💻' + 'Z'.repeat(40), soul: 'Keep the key.' });
+  const { body: { conversation } } = await f.invoke('POST', '/conversations', { roleIds: [role.id], connectionId: 'local', model: 'fiction' });
+  assert.equal(conversation.title.split('…')[0], prefix);
+});
+
+test('failed legacy cast exposes only completed dialogue before and after migration, without regeneration', async t => {
+  const core = mockCore();
+  const content = 'EARLIER-PAID-SUCCESS 🐲\n  ';
+  const completedMessages = [
+    { role: 'assistant', id: 'early', roleName: 'Mara', content, referenceImages: ['private'] },
+    { role: 'assistant', type: 'forge_image', content: 'private' },
+    { role: 'user', content: 'private' }
+  ];
+  const pending = { type: 'text_generation', id: 'later', role: 'assistant', roleId: 'house-goblin',
+    status: 'pending', jobId: 'receipt', generationRequest: { prompt: 'private' }, turnSnapshot: { completedMessages } };
+  const settings = new Map([['conversations', [{ id: 'scene', roleId: 'house-goblin', connectionId: 'local', model: 'fiction', messages: [pending] }]]]);
+  const f = await theaterFixture(t, { ...core, settings });
+  let submissions = 0, reads = 0;
+  f.context.models.generations = { submit() { submissions++; throw Error('unexpected'); }, read(id) { reads++; return { id, status: 'failed' }; } };
+  const scene = async () => (await f.invoke('GET', '/bootstrap')).body.conversations[0];
+  assert.equal((await scene()).hasRecoveredDialogue, undefined);
+  await f.invoke('POST', '/conversations/:id/generation/reconcile', {}, 'scene');
+  const saved = settings.get('conversations')[0].messages[0];
+  assert.equal(saved.status, 'failed'); assert.equal(saved.jobId, 'receipt');
+  assert.deepEqual(saved.turnSnapshot, pending.turnSnapshot);
+  const check = async () => {
+    const projected = await scene();
+    assert.doesNotMatch(JSON.stringify(projected), /private|EARLIER-PAID-SUCCESS/);
+    assert.equal(projected.hasRecoveredDialogue, true);
+    const read = await f.invoke('GET', '/conversations/:id/recovered-dialogue', {}, 'scene');
+    assert.deepEqual(read.body, { ok: true, replies: [{ speaker: 'Mara', content }] });
+  };
+  await check(); await f.tick(); await check();
+  assert.equal(settings.get('conversations')[0].migrationVersion, 2);
+  assert.deepEqual(settings.get('conversations')[0].messages[0], saved);
+  assert.equal((await f.invoke('GET', '/conversations/:id/recovered-dialogue', {}, 'other')).status, 404);
+  assert.equal(reads, 1); assert.equal(submissions, 0); assert.equal(core.turns.size, 0); assert.equal(f.images.length, 0);
 });
