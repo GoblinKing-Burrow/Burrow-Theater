@@ -1,11 +1,11 @@
-export const settingsSections = [{ id: 'profile', label: 'Operator profile' }, { id: 'roles', label: 'Roles' }];
+export const settingsSections = [{ id: 'profile', label: 'Operator profile' }, { id: 'roles', label: 'Roles', layout: 'form-inventory' }];
 
 const styles = `
 .theater-portrait-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:12px 24px}.theater-portrait-row>.theater-avatar-editor{flex-wrap:wrap}.theater-portrait-row .theater-avatar-controls{flex:1 1 140px;overflow-wrap:anywhere}.theater-portrait-row .theater-avatar-controls>div{flex-wrap:wrap}@media(max-width:620px){.theater-portrait-row{grid-template-columns:minmax(0,1fr)}}
 .theater-reference-editor{flex-wrap:wrap}.theater-reference-editor .theater-avatar-controls>div{flex-wrap:wrap}.theater-reference-editor .theater-avatar-controls{flex:1 1 140px;overflow-wrap:anywhere}.theater-reference-editor button{white-space:nowrap}
 .theater-avatar-editor{display:flex;align-items:center;gap:12px;min-width:0}.theater-avatar-preview{display:grid;place-items:center;width:72px;height:72px;flex:0 0 72px;overflow:hidden;border:1px solid var(--line);border-radius:10px;background:var(--surface-input);font-size:28px;font-weight:800}.theater-avatar-preview img{width:100%;height:100%;object-fit:cover}.theater-avatar-controls{display:grid;gap:6px;min-width:0}.theater-avatar-controls>div{display:flex;gap:8px}.theater-avatar-controls p:empty{display:none}
 
-.theater-role-settings,.theater-profile-settings{display:grid;gap:14px}.theater-role-settings h2,.theater-role-feedback{overflow-wrap:anywhere}.theater-role-settings *,.theater-profile-settings *{box-sizing:border-box}.theater-role-settings textarea,.theater-profile-settings textarea{width:100%;min-height:320px;padding:10px;border:1px solid var(--line);border-radius:6px;resize:vertical;background:var(--surface-input);color:var(--text);font:inherit;line-height:1.5}.theater-role-settings textarea:focus,.theater-role-settings input:focus,.theater-profile-settings textarea:focus,.theater-profile-settings input:focus{border-color:var(--accent);outline:0;box-shadow:0 0 0 3px var(--accent-subtle)}.theater-role-settings input:not([type=checkbox]),.theater-profile-settings input:not([type=checkbox]){width:100%;min-height:34px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--surface-input);color:var(--text);font:inherit}.theater-role-form,.theater-profile-form{display:grid;gap:10px}.theater-forge-setting{display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:7px;background:var(--panel)}.theater-forge-setting input{flex:0 0 auto;margin-top:3px;accent-color:var(--accent)}.theater-forge-setting span{display:grid;gap:2px}.theater-forge-setting strong{color:var(--text-strong)}.theater-forge-setting small{color:var(--muted)}.theater-role-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line-soft)}.theater-role-actions>div{display:flex;flex-shrink:0;gap:7px}.theater-role-feedback{margin:0;color:var(--muted);font-size:12px}.theater-role-feedback.error{color:var(--danger)}.theater-role-list{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}.theater-role-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:7px;background:var(--panel)}.theater-role-card.active{border-color:var(--accent-border);background:var(--accent-subtle)}.theater-role-select{display:block;min-width:0;flex:1;padding:0;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit}.theater-role-select strong,.theater-role-select small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.theater-role-select small{margin-top:3px;color:var(--muted);font-size:11px}.theater-role-delete{display:grid;width:28px;height:28px;flex:0 0 auto;place-items:center;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:20px;cursor:pointer}.theater-role-delete:hover{background:var(--danger-hover);color:var(--danger)}.theater-role-empty{display:grid;min-height:100px;place-items:center;margin:0;color:var(--muted);text-align:center}@media(max-width:620px){.theater-role-settings textarea,.theater-profile-settings textarea{min-height:250px}.theater-role-actions{align-items:stretch;flex-direction:column}.theater-role-actions>div{display:grid;grid-template-columns:1fr 1fr}.theater-role-actions button{width:100%}}
+.theater-role-settings,.theater-profile-settings{display:grid;gap:14px}.theater-role-settings h2,.theater-role-feedback{overflow-wrap:anywhere}.theater-role-settings *,.theater-profile-settings *{box-sizing:border-box}.theater-role-settings textarea,.theater-profile-settings textarea{width:100%;min-height:320px;padding:10px;border:1px solid var(--line);border-radius:6px;resize:vertical;background:var(--surface-input);color:var(--text);font:inherit;line-height:1.5}.theater-role-settings textarea:focus,.theater-role-settings input:focus,.theater-profile-settings textarea:focus,.theater-profile-settings input:focus{border-color:var(--accent);outline:0;box-shadow:0 0 0 3px var(--accent-subtle)}.theater-role-settings input:not([type=checkbox]),.theater-profile-settings input:not([type=checkbox]){width:100%;min-height:34px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--surface-input);color:var(--text);font:inherit}.theater-role-form,.theater-profile-form{display:grid;gap:10px}.theater-forge-setting{display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:7px;background:var(--panel)}.theater-forge-setting input{flex:0 0 auto;margin-top:3px;accent-color:var(--accent)}.theater-forge-setting span{display:grid;gap:2px}.theater-forge-setting strong{color:var(--text-strong)}.theater-forge-setting small{color:var(--muted)}.theater-role-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line-soft)}.theater-role-actions>div{display:flex;flex-shrink:0;gap:7px}.theater-role-feedback{margin:0;color:var(--muted);font-size:12px}.theater-role-feedback.error{color:var(--danger)}.theater-role-card.active{border-color:var(--accent-border);background:var(--accent-subtle)}@media(max-width:620px){.theater-role-settings textarea,.theater-profile-settings textarea{min-height:250px}.theater-role-actions{align-items:stretch;flex-direction:column}.theater-role-actions>div{display:grid;grid-template-columns:1fr 1fr}.theater-role-actions button{width:100%}}
 `;
 function el(tag, attrs = {}, ...children) { const node = document.createElement(tag); for (const [name, value] of Object.entries(attrs)) { if (name === 'className') node.className = value; else if (name === 'text') node.textContent = value; else if (name === 'htmlFor') node.htmlFor = value; else node.setAttribute(name, value); } node.append(...children); return node; }
 function button(label, className = '') { return el('button', { type: 'button', className, text: label }); }
@@ -202,20 +202,19 @@ function mountProfileSettings({ primary, overflow, api, fetchContent, setDraft }
   async function load() { render(); try { const result = await request('/bootstrap'); if (!mounted) return; if (!valid(result?.operatorProfile)) throw new Error('invalid_bootstrap_response'); profile = { ...result.operatorProfile }; baseline = { ...profile }; } catch (error) { if (!controller.signal.aborted) { feedback = message(error); failed = true; } } finally { loading = false; render(); } }
   void load(); return () => { mounted = false; reference?.dispose(); avatarControl?.dispose(); controller.abort(); if (typeof setDraft === 'function') setDraft(null); panel.remove(); style.remove(); };
 }
-function summary(soul) { const line = String(soul || '').split('\n').map((item) => item.trim()).find((item) => item && !item.startsWith('#')); return line || 'SOUL role'; }
 
 export function mountSettings({ section, primary, overflow, api, fetchContent, setDraft }) {
   let reference, avatarControl;
   if (section === 'profile') return mountProfileSettings({ primary, overflow, api, fetchContent, setDraft });
   if (section !== 'roles') return;
   const controller = new AbortController(); let mounted = true; let roles = []; let selectedId = ''; let loading = true; let busy = false; let feedback = ''; let failed = false; let roleDraft = null; let forgeImages = { available: false, reason: 'Forge images are unavailable.' };
-  const style = el('style', { text: styles }); const panel = el('section', { className: 'setting-section theater-role-settings', 'aria-labelledby': 'theater-roles-heading' }); const inventory = el('div', { className: 'theater-role-settings' });
+  const style = el('style', { text: styles }); const panel = el('section', { className: 'setting-section theater-role-settings', 'aria-labelledby': 'theater-roles-heading' }); const inventory = el('section', { className: 'settings-overflow-content memory-saved', 'aria-labelledby': 'theater-saved-roles-heading' });
   primary.replace([style, panel]); if (overflow) overflow.replace(inventory);
   const request = (path, init = {}) => api(path, { ...init, signal: controller.signal, headers: { ...(init.body ? { 'content-type': 'application/json' } : {}), ...(init.headers || {}) } });
   let hasUnsavedRoleChanges = () => false;
   let captureRoleDraft = () => false;
   const selected = () => roles.find((item) => item.id === selectedId) || null;
-  const blank = () => { selectedId = ''; roleDraft = null; feedback = ''; failed = false; render(); };
+  const blank = () => { selectedId = ''; roleDraft = null; feedback = ''; failed = false; render(true); };
   let readDraft = () => null, saveEditor = async () => false;
   function publishDraft() {
     if (mounted && typeof setDraft === 'function') setDraft({
@@ -254,18 +253,21 @@ export function mountSettings({ section, primary, overflow, api, fetchContent, s
     catch (error) { feedback = message(error); failed = true; }
     finally { busy = false; render(); }
   }
-  function renderInventory() {
-    const list = el('div', { className: 'theater-role-list' });
-    if (loading) list.append(el('p', { className: 'theater-role-empty', text: 'Loading roles…' }));
-    else if (!roles.length) list.append(el('p', { className: 'theater-role-empty', text: 'No SOUL roles yet.' }));
+  function renderInventory(create) {
+    if (!overflow) return;
+    const list = el('div', { className: 'memory-connection-list' });
+    if (loading) list.append(el('p', { className: 'settings-empty', text: 'Loading roles…' }));
+    else if (!roles.length) list.append(el('p', { className: 'settings-empty', text: 'No SOUL roles yet.' }));
     else for (const role of roles) {
-      const choose = button('', 'theater-role-select'); choose.setAttribute('aria-pressed', role.id === selectedId ? 'true' : 'false'); choose.disabled = busy; choose.append(el('strong', { text: role.name }), el('small', { text: summary(role.soul) })); choose.onclick = () => { if (selectedId === role.id) return; if (hasUnsavedRoleChanges() && !confirm('Discard unsaved role changes and select another role?')) return; selectedId = role.id; roleDraft = null; feedback = ''; failed = false; render(); };
-      const removeButton = button('×', 'theater-role-delete'); removeButton.setAttribute('aria-label', `Delete ${role.name}`); removeButton.disabled = busy; removeButton.onclick = () => remove(role);
-      list.append(el('article', { className: `theater-role-card${role.id === selectedId ? ' active' : ''}` }, choose, removeButton));
+      const choose = button('', 'memory-connection-select'); choose.setAttribute('aria-pressed', role.id === selectedId ? 'true' : 'false'); choose.disabled = busy; choose.append(el('strong', { text: role.name })); choose.onclick = () => { if (selectedId === role.id) return; if (hasUnsavedRoleChanges() && !confirm('Discard unsaved role changes and select another role?')) return; selectedId = role.id; roleDraft = null; feedback = ''; failed = false; render(true); };
+      const removeButton = button('Delete', 'danger'); removeButton.setAttribute('aria-label', `Delete ${role.name}`); removeButton.disabled = busy; removeButton.onclick = () => remove(role);
+      list.append(el('article', { className: `memory-connection theater-role-card${role.id === selectedId ? ' active' : ''}` }, choose, removeButton));
     }
-    inventory.replaceChildren(el('section', { className: 'setting-section', 'aria-labelledby': 'theater-saved-roles-heading' }, el('h2', { id: 'theater-saved-roles-heading', text: 'Saved roles' }), el('p', { className: 'settings-description', text: 'Select a role to edit its SOUL.' }), list));
+    inventory.replaceChildren(el('div', { className: 'setting-actions' }, create),
+      el('section', { className: 'setting-section' },
+        el('h2', { id: 'theater-saved-roles-heading', text: 'Saved roles' }), list));
   }
-  function render() {
+  function render(moveFocus = false) {
     if (!mounted) return;
     reference?.dispose(); avatarControl?.dispose();
     const current = selected();
@@ -280,12 +282,12 @@ export function mountSettings({ section, primary, overflow, api, fetchContent, s
         || forgeInput.checked !== (baseline.allowForgeImages === true)
         || avatar.value() !== (baseline.avatar || '') || !avatar.ready();
     };
-    const create = button('New role', 'secondary'); create.disabled = busy; create.onclick = () => {
+    const create = button('New role', 'secondary'); create.disabled = busy || loading; create.onclick = () => {
       if (hasUnsavedRoleChanges() && !confirm('Discard unsaved role changes and start a new role?')) return;
       blank();
     };
     const saveButton = el('button', { type: 'submit', className: 'primary', text: busy ? 'Saving…' : current ? 'Save role' : 'Create role' }); saveButton.disabled = busy || loading;
-    const form = el('form', { className: 'theater-role-form' }, el('div', { className: 'theater-portrait-row' }, avatar.root, reference.root), el('label', { className: 'field', htmlFor: name.id }, document.createTextNode('Role name'), name), el('label', { className: 'field', htmlFor: soul.id }, document.createTextNode('SOUL'), soul, el('small', { className: 'settings-help', text: 'Use the same SOUL-style Markdown you use for a Burrow agent. Theater adds only the fictional boundary; it does not add tools or operational context.' })), el('label', { className: 'theater-forge-setting', htmlFor: forgeInput.id, title: forgeHelp }, forgeInput, el('span', {}, el('strong', { text: 'Allow Forge images' }), el('small', { id: 'theater-role-forge-help', text: forgeHelp }))), el('div', { className: 'theater-role-actions' }, el('p', { className: `theater-role-feedback${failed ? ' error' : ''}`, role: failed ? 'alert' : 'status', 'aria-live': 'polite', text: feedback }), el('div', {}, create, saveButton)));
+    const form = el('form', { className: 'theater-role-form' }, el('div', { className: 'theater-portrait-row' }, avatar.root, reference.root), el('label', { className: 'field', htmlFor: name.id }, document.createTextNode('Role name'), name), el('label', { className: 'field', htmlFor: soul.id }, document.createTextNode('SOUL'), soul, el('small', { className: 'settings-help', text: 'Use the same SOUL-style Markdown you use for a Burrow agent. Theater adds only the fictional boundary; it does not add tools or operational context.' })), el('label', { className: 'theater-forge-setting', htmlFor: forgeInput.id, title: forgeHelp }, forgeInput, el('span', {}, el('strong', { text: 'Allow Forge images' }), el('small', { id: 'theater-role-forge-help', text: forgeHelp }))), el('div', { className: 'theater-role-actions' }, el('p', { className: `theater-role-feedback${failed ? ' error' : ''}`, role: failed ? 'alert' : 'status', 'aria-live': 'polite', text: feedback }), el('div', {}, ...(overflow ? [] : [create]), saveButton)));
     captureRoleDraft = () => {
       if (!avatar.ready()) {
         feedback = 'Wait for the avatar image to finish processing before deleting a role.'; failed = true;
@@ -304,9 +306,11 @@ export function mountSettings({ section, primary, overflow, api, fetchContent, s
       return save(readDraft());
     };
     form.onsubmit = event => { event.preventDefault(); void saveEditor(); };
-    panel.replaceChildren(el('h2', { id: 'theater-roles-heading', text: current ? `Edit ${current.name}` : 'New role' }), el('p', { className: 'settings-description', text: 'A Theater role is a name and a SOUL. Conversations use this identity without Burrow tools, workspace context, or operational instructions.' }), form);
-    renderInventory();
+    const heading = el('h2', { id: 'theater-roles-heading', tabindex: '-1', text: current ? `Edit ${current.name}` : 'New role' });
+    panel.replaceChildren(heading, el('p', { className: 'settings-description', text: 'A Theater role is a name and a SOUL. Conversations use this identity without Burrow tools, workspace context, or operational instructions.' }), form);
+    renderInventory(create);
     publishDraft();
+    if (moveFocus) heading.focus();
   }
   async function load() {
     render();

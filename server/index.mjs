@@ -1,3 +1,4 @@
+import { observe } from './telemetry.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -254,15 +255,15 @@ export async function activate(context) {
     const stored = await context.settings.get('conversations', []);
     return Array.isArray(stored) ? stored.map(normalizeConversation) : [];
   };
-  const saveRoles = (items) => context.settings.set('roles', items);
+  const saveRoles = (items) => observe(context, 'persist', async () => context.settings.set('roles', items));
   let sceneStoreRevision = 0;
   const saveConversations = (items) => {
     // Invalidate even if the write fails: its durable outcome may be unknown.
     sceneStoreRevision++;
-    return context.settings.set('conversations', items);
+    return observe(context, 'persist', async () => context.settings.set('conversations', items));
   };
   const publishImage = async (image, conversationId) => {
-    try { await context.forge.jobs.publish(image.jobId); image.galleryPublished = true; }
+    try { await observe(context, 'publish', async () => context.forge.jobs.publish(image.jobId)); image.galleryPublished = true; }
     catch (error) {
       // Missing/deleted output cannot be repaired by retrying or regenerating.
       if (['forge_job_not_found', 'forge_gallery_image_unavailable'].includes(error?.message)) image.galleryError = error.message;
@@ -519,7 +520,7 @@ export async function activate(context) {
 
   context.api.put('/operator-profile', route(async ({ body }) => serial(async () => {
     const profile = validateOperatorProfile(body, await readOperatorProfile());
-    await context.settings.set('operatorProfile', profile);
+    await observe(context, 'persist', async () => context.settings.set('operatorProfile', profile));
     return response(200, { ok: true, operatorProfile: profile });
   })));
   context.api.get('/operator-profile/reference-image', route(async () =>
@@ -671,8 +672,8 @@ export async function activate(context) {
       // Legacy persisted turns must also escape deterministic pre-admission failures.
       if (!pending.jobId) validatePrompt(pending.generationRequest?.prompt);
       const job = pending.jobId
-        ? await context.models.generations.read(pending.jobId)
-        : (await context.models.generations.submit({ ...pending.generationRequest, idempotencyKey: `message-${pending.id}` })).job;
+        ? await observe(context, 'resolve', async () => context.models.generations.read(pending.jobId))
+        : (await observe(context, 'generate', async () => context.models.generations.submit({ ...pending.generationRequest, idempotencyKey: `message-${pending.id}` }))).job;
       update = projectGeneration(pending, job);
       if (job.status === 'succeeded') {
         const rawReply = text(job.text, 'generated_text', MAX.message, { required: true });
@@ -758,9 +759,9 @@ export async function activate(context) {
       }
       try {
         const job = image.jobId
-          ? await context.forge.jobs.read(image.jobId)
-          : (await context.forge.images.create({ prompt: image.prompt, idempotencyKey: `message-${image.id}`,
-            ...(image.referenceImages?.length ? { referenceImages: image.referenceImages } : {}) })).job;
+          ? await observe(context, 'resolve', async () => context.forge.jobs.read(image.jobId))
+          : (await observe(context, 'generate', async () => context.forge.images.create({ prompt: image.prompt, idempotencyKey: `message-${image.id}`,
+            ...(image.referenceImages?.length ? { referenceImages: image.referenceImages } : {}) }))).job;
         Object.assign(image, projectImageJob(image, job));
         if (canPublish && image.status === 'completed') {
           // Gallery trouble must not hide a successfully generated illustration.

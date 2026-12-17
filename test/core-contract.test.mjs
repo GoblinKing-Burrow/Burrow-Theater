@@ -85,7 +85,7 @@ test('SERVICE integration: Theater routes + actual Core service/PostgreSQL/provi
     await assert.rejects(service.request('burrow-theater', { operation: 'read', conversationId: c.coreConversationId }), /not_found/);
     await reload.stop();
     await t.test('actual hosted child IPC calls the same Core service', async () => {
-      const { discoverMods } = await import(pathToFileURL(path.join(coreRoot, 'src/mod-runtime.mjs')));
+      const { discoverMods, createModRoute } = await import(pathToFileURL(path.join(coreRoot, 'src/mod-runtime.mjs')));
       const { startModHost } = await import(pathToFileURL(path.join(coreRoot, 'src/mod-host.mjs')));
       const theaterRoot = new URL('..', import.meta.url).pathname;
       const destination = path.join(fixture.root, 'mods', 'burrow-theater');
@@ -134,6 +134,32 @@ test('SERVICE integration: Theater routes + actual Core service/PostgreSQL/provi
         const prompt = JSON.stringify(fixture.prompts.at(-1));
         assert.ok(prompt.includes(`Reply only as ${name}.`));
         assert.ok(prompt.includes(playerName));
+        // Exercise the authenticated route handler and scoped diagnostic projection
+        // against the real child, model fixture and database, without an exporter.
+        const { pendingModOperations } = await import(pathToFileURL(path.join(coreRoot, 'src/mod-diagnostics.mjs')));
+        const mods = [{...mod, status:'loaded', host}];
+        const recent = () => pendingModOperations(mods, mod.id).recent;
+        const route = createModRoute({mods, readJsonBody:async req=>req.body});
+        const res = {writeHead(status){this.status=status},end(){}};
+        await route({req:{method:'POST',body:{phase:'render',status:'error',turnId:result.body.turns[0].id}},res,
+          url:new URL('http://fixture/api/mods/burrow-theater/_core/telemetry')});
+        assert.equal(res.status,204);
+        const browser = recent()[0];
+        assert.equal(browser.phase,'browser.render');
+        assert.equal(browser.status,'error');
+        const phases = recent().filter(row=>row.traceId===browser.traceId).map(row=>row.phase);
+        for(const phase of ['host.route','internal.persist','capability.requestModConversationV1','conversation.admission','conversation.provider','conversation.persistence']) assert.ok(phases.includes(phase),JSON.stringify(phases));
+        const original = fixture.stores.modConversations.delta;
+        fixture.stores.modConversations.delta = async () => { throw new Error('injected-private-detail'); };
+        try {
+          const failed = await invoke('POST','/conversations/:id/turn',{content:'isolated failure',idempotencyKey:'fail-stream'},{id:scene.id});
+          assert.equal(failed.status,202);
+          await until(async()=> (await service.request(mod.id,{operation:'status',conversationId:scene.coreConversationId,turnId:failed.body.turns[0].id})).turn.status==='failed');
+          const failure = recent().find(row=>row.phase==='conversation.streaming'&&row.status==='error');
+          assert.ok(failure && failure.traceId !== browser.traceId);
+          assert.ok(recent().some(row=>row.phase==='host.route'&&row.traceId===failure.traceId));
+          assert.doesNotMatch(JSON.stringify(recent()),/injected-private-detail|Hosted scene|isolated failure/);
+        } finally {fixture.stores.modConversations.delta = original;}
       } finally { await host.close(); }
     });
     assert.deepEqual((await fixture.stores.agents.list()).map(agent => agent.id), ['a']);

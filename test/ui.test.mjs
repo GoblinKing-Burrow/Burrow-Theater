@@ -80,7 +80,31 @@ for (const section of ['profile', 'roles']) {
 }
 test('control matches the Burrow chat shell with role rail, model toolbar, and a single Theater hero',async()=>{const root=new FakeNode('div');const calls=[];const cleanup=mountControl({root,api:async(path,init)=>{calls.push({path,init});return bootstrap;}});await settle();assert.equal(calls[0].path,'/bootstrap');assert.match(root.textContent,/Roles/);assert.match(root.textContent,/Provider/);assert.match(root.textContent,/Model/);assert.match(root.textContent,/Effort/);assert.match(root.textContent,/Temp/);assert.match(root.textContent,/Group Chat/);assert.match(root.textContent,/New session/);assert.match(root.textContent,/A different role\. The same conversation\./);assert.equal(descendants(root).filter(x=>x.tagName==='IMG'&&x.attributes.get('alt')==='Theater').length,1);assert.doesNotMatch(root.textContent,/scene|branch|export|regenerate/i);const signal=calls[0].init.signal;cleanup();assert.equal(signal.aborted,true);assert.equal(root.children.length,0);});
 
-test('settings uses primary and overflow surfaces for SOUL roles',async()=>{assert.deepEqual(settingsSections,[{id:'profile',label:'Operator profile'},{id:'roles',label:'Roles'}]);const primaryRoot=new FakeNode('div');const overflowRoot=new FakeNode('div');const calls=[];const cleanup=mountSettings({section:'roles',primary:{replace:nodes=>primaryRoot.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},overflow:{replace:nodes=>overflowRoot.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},api:async(path,init)=>{if(path.endsWith('/reference-image'))return{ok:true,...(path.startsWith('/roles/')?{roleId:path.split('/')[2]}:{}),referenceImage:null};calls.push({path,init});return bootstrap;}});await settle();assert.equal(calls[0].path,'/bootstrap');assert.match(primaryRoot.textContent,/Edit House Goblin/);assert.match(primaryRoot.textContent,/SOUL/);assert.match(overflowRoot.textContent,/Saved roles/);assert.match(overflowRoot.textContent,/House Goblin/);assert.doesNotMatch(primaryRoot.textContent,/character card|scene setup/i);const signal=calls[0].init.signal;cleanup();assert.equal(signal.aborted,true);});
+test('settings uses primary and overflow surfaces for SOUL roles',async()=>{assert.deepEqual(settingsSections,[{id:'profile',label:'Operator profile'},{id:'roles',label:'Roles',layout:'form-inventory'}]);const primaryRoot=new FakeNode('div');const overflowRoot=new FakeNode('div');const calls=[];const cleanup=mountSettings({section:'roles',primary:{replace:nodes=>primaryRoot.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},overflow:{replace:nodes=>overflowRoot.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},api:async(path,init)=>{if(path.endsWith('/reference-image'))return{ok:true,...(path.startsWith('/roles/')?{roleId:path.split('/')[2]}:{}),referenceImage:null};calls.push({path,init});return bootstrap;}});await settle();assert.equal(calls[0].path,'/bootstrap');assert.match(primaryRoot.textContent,/Edit House Goblin/);assert.match(primaryRoot.textContent,/SOUL/);assert.match(overflowRoot.textContent,/Saved roles/);assert.match(overflowRoot.textContent,/House Goblin/);assert.match(overflowRoot.textContent,/New role/);assert.ok(descendants(overflowRoot).filter(n=>n.tagName==='BUTTON').every(n=>n.attributes.get('type')==='button'));assert.doesNotMatch(primaryRoot.textContent,/character card|scene setup/i);const signal=calls[0].init.signal;cleanup();assert.equal(signal.aborted,true);});
+
+test('saved role selectors show only role names', async () => {
+  const root = new FakeNode('div');
+  const inventory = new FakeNode('div');
+  const roles = [...bootstrap.roles, { id: 'second', name: 'Second', soul: '# SOUL\n\nSecond role instructions' }];
+  const cleanup = mountSettings({
+    section: 'roles',
+    primary: { replace: nodes => root.replaceChildren(...nodes) },
+    overflow: { replace: node => inventory.replaceChildren(node) },
+    api: async path => path === '/bootstrap' ? { ...bootstrap, roles } : { ok: true, roleId: path.split('/')[2], referenceImage: null },
+  });
+  try {
+    await settle();
+    const selectors = () => descendants(inventory).filter(node => node.className === 'memory-connection-select');
+    assert.deepEqual(selectors().map(node => node.textContent), roles.map(role => role.name));
+    assert.ok(descendants(inventory).some(node => node.attributes.get('aria-label') === 'Delete Second'));
+    selectors().at(-1).onclick();
+    assert.equal(selectors().at(-1).attributes.get('aria-pressed'), 'true');
+    assert.equal(root.querySelector('textarea').value, roles.at(-1).soul);
+  } finally {
+    cleanup();
+  }
+});
+
 
 
 test('role Settings persists Forge permission and honestly gates unavailable Forge',async()=>{const primaryRoot=new FakeNode('div'),overflowRoot=new FakeNode('div'),calls=[];mountSettings({section:'roles',primary:{replace:nodes=>primaryRoot.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},overflow:{replace:nodes=>overflowRoot.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},api:async(path,init)=>{if(path.endsWith('/reference-image'))return{ok:true,...(path.startsWith('/roles/')?{roleId:path.split('/')[2]}:{}),referenceImage:null};calls.push({path,init});if(path==='/bootstrap')return bootstrap;return{role:{...bootstrap.roles[0],allowForgeImages:true}};}});await settle();let toggle=descendants(primaryRoot).find(x=>x.tagName==='INPUT'&&x.attributes.get('aria-describedby')==='theater-role-forge-help');assert.equal(toggle.disabled,false);assert.equal(toggle.checked,false);toggle.checked=true;const form=descendants(primaryRoot).find(x=>x.tagName==='FORM');form.onsubmit({preventDefault(){}});await settle();assert.equal(calls[1].path,'/roles/house-goblin');assert.deepEqual(JSON.parse(calls[1].init.body),{name:'House Goblin',soul:'# SOUL\nA charismatic host.',allowForgeImages:true,avatar:'H'});toggle=descendants(primaryRoot).find(x=>x.tagName==='INPUT'&&x.attributes.get('aria-describedby')==='theater-role-forge-help');assert.equal(toggle.checked,true);const unavailablePrimary=new FakeNode('div'),unavailableOverflow=new FakeNode('div');mountSettings({section:'roles',primary:{replace:nodes=>unavailablePrimary.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},overflow:{replace:nodes=>unavailableOverflow.replaceChildren(...(Array.isArray(nodes)?nodes:[nodes]))},api:async()=>({...bootstrap,forgeImages:{available:false,reason:'No image model selected.'}})});await settle();toggle=descendants(unavailablePrimary).find(x=>x.tagName==='INPUT'&&x.attributes.get('aria-describedby')==='theater-role-forge-help');assert.equal(toggle.disabled,true);assert.match(unavailablePrimary.textContent,/No image model selected/);});
@@ -309,11 +333,11 @@ test('unmigrated scenes explicitly retain history without mounting a private fal
 
 test('send forwards exact message, attachments and idempotency key to encoded Theater turn and returns its response',async()=>{
  const root=new FakeNode('div'),chat=sharedChat(),calls=[];
- const response={ok:true,conversation:scene('local/id',{title:'Adopted title'}),turnId:'core-turn'};
+ const response={ok:true,conversation:scene('local/id',{title:'Adopted title'}),inputId:'core-input',turns:[{id:'core-turn',speakerId:'house-goblin'}]};
  mountControl({root,chat,api:async(path,init)=>{calls.push({path,init});return path==='/bootstrap'?{...bootstrap,conversations:[scene('local/id')]}:response}});await settle();
  const attachments=[{name:'original.png',content:'data:image/png;base64,YQ==',type:'image/png',size:1}];
  const result=await chat.mounts[0].options.send({message:'  exact\n**message**  ',attachments,idempotencyKey:'core-key'});
- assert.equal(result,response);assert.equal(calls.length,2);assert.equal(calls[1].path,'/conversations/local%2Fid/turn');assert.equal(calls[1].init.method,'POST');
+ assert.equal(result,response);assert.equal(result.inputId,'core-input');assert.equal(result.turns[0].id,'core-turn');assert.equal(calls.length,2);assert.equal(calls[1].path,'/conversations/local%2Fid/turn');assert.equal(calls[1].init.method,'POST');
  assert.deepEqual(JSON.parse(calls[1].init.body),{content:'  exact\n**message**  ',attachments,idempotencyKey:'core-key'});
  assert.equal(calls[1].init.signal,calls[0].init.signal);assert.equal(calls[1].init.headers['content-type'],'application/json');
  field(root,'Open roles').onclick();
@@ -406,7 +430,7 @@ for (const failSave of [false, true]) {
     try {
       await settle();
       const field = name => descendants(root).find(n => n.attributes.get('name') === name);
-      const choose = index => descendants(inventory).filter(n => n.className === 'theater-role-select')[index];
+      const choose = index => descendants(inventory).filter(n => n.className === 'memory-connection-select')[index];
       const draft = { name: 'Draft 🧪', soul: 'SOUL ' + '🧪'.repeat(24001), allowForgeImages: true, avatar: 'H' };
       field('name').value = draft.name; field('soul').value = draft.soul; field('allowForgeImages').checked = true;
       if (failSave) { root.querySelector('form').onsubmit({ preventDefault() {} }); await settle(); assert.equal(writes.length, 1); }
@@ -486,7 +510,7 @@ for (const kind of ['name', 'soul', 'forge', 'avatar', 'pending', 'failed-save',
   }});
   try {
    await settle(); const field=n=>descendants(root).find(x=>x.attributes.get('name')===n);
-   if(kind==='blank-new'){buttonNamed(root,'New role').onclick();field('soul').value='Blank draft 🧪';}
+   if(kind==='blank-new'){buttonNamed(inventory,'New role').onclick();field('soul').value='Blank draft 🧪';}
    if(kind==='name'||kind==='failed-save')field('name').value='Draft 🧪';
    if(kind==='soul')field('soul').value='🧪'.repeat(24001);
    if(kind==='forge')field('allowForgeImages').checked=true;
@@ -497,15 +521,15 @@ for (const kind of ['name', 'soul', 'forge', 'avatar', 'pending', 'failed-save',
    root.querySelector('.theater-reference-editor').querySelector('input').value='reference draft';
    const text=root.textContent;
    globalThis.confirm=message=>{prompts++;assert.match(message,/Discard unsaved role changes/);return false;};
-   descendants(inventory).filter(n=>n.className==='theater-role-select')[1].onclick();
+   descendants(inventory).filter(n=>n.className==='memory-connection-select')[1].onclick();
    if(kind!=='clean'){
     assert.equal(prompts,1);assert.equal(root.querySelector('form'),form);assert.deepEqual(descendants(root),nodes);assert.equal(root.textContent,text);
     assert.equal(root.querySelector('.theater-reference-editor').querySelector('input').value,'reference draft');
-    globalThis.confirm=()=>{prompts++;return true;};descendants(inventory).filter(n=>n.className==='theater-role-select')[1].onclick();assert.equal(prompts,2);
+    globalThis.confirm=()=>{prompts++;return true;};descendants(inventory).filter(n=>n.className==='memory-connection-select')[1].onclick();assert.equal(prompts,2);
    } else assert.equal(prompts,0);
    assert.equal(writes.length,before);assert.equal(field('name').value,'Second');assert.equal(field('soul').value,'Second soul');assert.equal(field('allowForgeImages').checked,false);
    if(kind==='pending'){pendingImage.onerror();await settle();assert.doesNotMatch(root.textContent,/Could not read|Processing image/);}
-   globalThis.confirm=()=>{throw Error('clean selection must not prompt');};descendants(inventory).filter(n=>n.className==='theater-role-select')[0].onclick();
+   globalThis.confirm=()=>{throw Error('clean selection must not prompt');};descendants(inventory).filter(n=>n.className==='memory-connection-select')[0].onclick();
    field('name').value='New 🧪';field('soul').value='New soul';root.querySelector('form').onsubmit({preventDefault(){}});await settle();
    assert.deepEqual(writes.at(-1),{name:'New 🧪',soul:'New soul',allowForgeImages:false,avatar:'H'});
   } finally {cleanup();globalThis.Image=oldImage;URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke;}
@@ -535,7 +559,7 @@ for (const kind of ['cancel', 'failure', 'failed-save', 'other-role', 'success',
    const form=root.querySelector('form'), reference=root.querySelector('.theater-reference-editor');reference.querySelector('input').value='reference draft';
    const before=root.textContent, count=writes.length;let prompts=0;
    globalThis.confirm=()=>{prompts++;return kind!=='cancel';};
-   const remove=()=>descendants(inventory).filter(n=>n.className==='theater-role-delete')[kind==='other-role'?1:0].onclick();
+   const remove=()=>descendants(inventory).filter(n=>n.tagName==='BUTTON'&&n.attributes.get('aria-label')?.startsWith('Delete '))[kind==='other-role'?1:0].onclick();
    await remove();await settle();assert.equal(prompts,1);
    if(kind==='cancel'||kind==='pending'){
     assert.equal(writes.length,count);assert.equal(root.querySelector('form'),form);assert.equal(root.querySelector('.theater-reference-editor'),reference);assert.equal(reference.querySelector('input').value,'reference draft');
