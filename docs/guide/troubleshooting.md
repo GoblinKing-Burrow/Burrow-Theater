@@ -50,7 +50,7 @@ The API accepts an empty avatar, short plain-text fallback (up to 16 UTF-16 unit
 
 ## A reference photo will not save or an illustration fails
 
-Use the separate **Reference photo** control, not **Avatar**. Save a new role before adding its photo. PNG, JPEG and WebP are supported up to 20 MiB; GIF, SVG and remote URLs are not accepted. Photos save independently of role/profile text and avatar drafts. **Retry** after a preview failure reloads the saved preview rather than uploading again.
+Use the separate **Reference photo** control, not **Avatar**. PNG, JPEG and WebP are supported up to 20 MiB; GIF, SVG and remote URLs are not accepted. Choose **Save changes** to commit the photo with the form. **Retry** after a preview failure reloads the saved preview rather than uploading again.
 
 Wait for pending work to finish before edits: a role photo is protected while a conversation using that role has pending text or images, and the player photo is protected while any conversation has pending work. If reference-photo support is unavailable, update to compatible Core and Theater versions; this shared-chat implementation requires the Core version declared by the installed Theater package.
 

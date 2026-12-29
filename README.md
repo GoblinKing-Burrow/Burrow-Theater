@@ -60,11 +60,9 @@ In Theater Settings, saved roles and the operator/player profile have a separate
 **Reference photo** control. Choose **Paste** to read a clipboard image, or use
 the focused Ctrl+V/⌘V field when direct clipboard access is unavailable. You can
 also upload or focus that control and paste an original
-PNG, JPEG, or WebP (up to 20 MiB). Photos save independently of name/SOUL/profile
-and display-avatar drafts; display avatars are unchanged. The **Avatar** control
+PNG, JPEG, or WebP (up to 20 MiB). Photos are staged with the form until **Save changes**. A failed photo write can be retried without repeating successful field saves. The **Avatar** control
 also offers **Paste**, with the same keyboard fallback; avatar images are optimized
-and saved with the role/profile form. Save a new role before
-adding its reference photo. Replace/remove changes the canonical photo used for
+and saved with the role/profile form.  Replace/remove changes the canonical photo used for
 future illustrations, not existing generated images. Pending text/image work can
 block changes; retry after that work finishes. Preview loading uses Burrow's
 authenticated content bridge and does not expose a public image URL.

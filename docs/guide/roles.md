@@ -8,7 +8,7 @@ A role has **Role name**, **SOUL**, an optional **Avatar**, an optional **Refere
 2. Choose **New role**.
 3. Enter a name and SOUL.
 4. Optionally enable **Allow Forge images** for this role when Forge is available.
-5. Choose **Create role**.
+5. Choose **Save changes**.
 
 For example:
 
@@ -27,7 +27,7 @@ This is an example identity, not a required schema. Theater adds its own fiction
 
 ## Edit a role
 
-Select it under **Saved roles**, change its name, SOUL or avatar, and choose **Save role**.
+Select it under **Saved roles**, change its name, SOUL or avatar, and choose **Save changes**.
 
 Roles are reused by conversations. Future turns use the current saved SOUL; editing it does not rewrite old transcript messages. Theater blocks role edits while any conversation using that role has pending text or Forge image work. Wait for that work to settle; the submitted turn uses its saved role snapshot.
 
@@ -35,17 +35,17 @@ The image setting is off by default and follows the role across its conversation
 
 ## Choose or remove an avatar
 
-In the role editor, use **Avatar → Change** to choose an image, or paste an image into the avatar control. Wait for **Processing image…** to finish, then choose **Create role** or **Save role**. The preview alone is not a saved change. **Remove**, followed by saving, clears the image and restores the fallback initial.
+In the role editor, use **Avatar → Change** to choose an image, or paste an image into the avatar control. Wait for **Processing image…** to finish, then choose **Save changes**. The preview alone is not a saved change. **Remove**, followed by saving, clears the image and restores the fallback initial.
 
 The browser fits the image within 512 × 512 pixels without upscaling, preserving its proportions, and optimizes it before saving. Source files larger than 50,000,000 bytes are rejected. The saved image data URL is limited to 512,000 characters. An unreadable or unprocessable image leaves an error in the avatar control; choose another image. There is no crop editor or remote-image URL field.
 
-Role avatars appear in the role rail, group selector and transcript. They are display data, not image input to the text model. Role-avatar changes follow the same pending-work edit guard as the SOUL. For your own Theater avatar, use **Settings → Theater → Operator profile** and **Save profile**; it is separate from your normal Burrow identity.
+Role avatars appear in the role rail, group selector and transcript. They are display data, not image input to the text model. Role-avatar changes follow the same pending-work edit guard as the SOUL. For your own Theater avatar, use **Settings → Theater → Operator profile** and **Save changes**; it is separate from your normal Burrow identity.
 
 ## Add a canonical reference photo
 
-The avatar and Reference photo editors appear side by side on wide screens and stack on narrower screens. The same arrangement applies to the Theater operator profile. Their save scopes remain independent.
+The avatar and Reference photo editors appear side by side on wide screens and stack on narrower screens. The same arrangement applies to the Theater operator profile. Choose **Save changes** or **Discard** for the whole editor.
 
-Save the role first, then use its separate **Reference photo → Upload** control, or focus that control and paste an image. Choose an original PNG, JPEG, or WebP up to **20 MiB**. Unlike avatars, reference photos save immediately and independently: do not use **Save role** to commit a photo. **Replace** changes the canonical photo for future illustrations; **Remove** clears it. Neither rewrites existing images or changes an unsaved name/SOUL/avatar draft.
+Use the **Reference photo → Upload** control, or focus that control and paste an image. Choose an original PNG, JPEG, or WebP up to **20 MiB**. Choose **Save changes** to commit or **Discard** to revert. **Replace** changes the canonical photo for future illustrations; **Remove** clears it. Neither rewrites existing images or changes an unsaved name/SOUL/avatar draft.
 
 The preview uses authenticated Core media access, not a public image URL. Wait for pending text or Forge image work before replacing/removing a role's photo. A preview failure offers **Retry** without requiring another upload. See [cast reference photos and generation behavior](forge-images.md#canonical-cast-reference-photos-server-contract).
 
@@ -59,7 +59,7 @@ The delete button asks for confirmation. A role still referenced by any active o
 - SOUL: no server narrative-length cap; editor and real Core/provider constraints still apply.
 - Both fields must contain text after trimming whitespace.
 - Avatar source and saved-size limits are described above.
-- Reference photo: PNG, JPEG, or WebP; at most 20 MiB, independently saved.
+- Reference photo: PNG, JPEG, or WebP; at most 20 MiB, saved with the form.
 - The current editor does not provide character-card import or a separate scenario editor.
 
 A longer SOUL also makes every generated turn larger. Start with the details the character actually needs.

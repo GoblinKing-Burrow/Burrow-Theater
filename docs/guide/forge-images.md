@@ -7,17 +7,17 @@
 1. Open **Settings → Theater → Roles**.
 2. Select the role under **Saved roles**.
 3. Enable **Allow Forge images**.
-4. Choose **Save role**, then return to the conversation.
+4. Choose **Save changes**, then return to the conversation.
 
 The checkbox is disabled when Core reports that Forge images are unavailable. Its help text carries the availability reason. Theater does not have a separate image-model selector or provider-key form. Configure Forge through Burrow. Core requires a selected image model whose catalog entry is currently available. The availability reasons can include `forge_selection_missing` or `forge_model_unavailable`. Text conversations remain usable without this feature.
 
 ## Save a reference photo
 
-Use **Reference photo** in **Settings → Theater → Roles** for a saved role or **Settings → Theater → Operator profile** for the player. **Upload** or paste while the control is focused; **Replace** and **Remove** change the saved photo independently of other profile drafts. See [role photo controls](roles.md#add-a-canonical-reference-photo) and [photo troubleshooting](troubleshooting.md#a-reference-photo-will-not-save-or-an-illustration-fails).
+Use **Reference photo** in **Settings → Theater → Roles** for a saved role or **Settings → Theater → Operator profile** for the player. **Upload** or paste while the control is focused; **Replace** and **Remove** stage changes until **Save changes**. See [role photo controls](roles.md#add-a-canonical-reference-photo) and [photo troubleshooting](troubleshooting.md#a-reference-photo-will-not-save-or-an-illustration-fails).
 
 ## Canonical cast reference photos (server contract)
 
-Each **saved** role and the Theater operator profile can keep one original PNG, JPEG, or WebP reference photo, at most 20 MiB. Photos are independent of role/profile avatar and SOUL/profile saves; replacing a photo rotates its reference ID. The authenticated Theater endpoints return `{ok:true,roleId,referenceImage}` for a role and `{ok:true,referenceImage}` for the operator; `referenceImage` is `null` when absent or after removal:
+Each **saved** role and the Theater operator profile can keep one original PNG, JPEG, or WebP reference photo, at most 20 MiB. Photos use a separate endpoint when saving the form; replacing a photo rotates its reference ID. The authenticated Theater endpoints return `{ok:true,roleId,referenceImage}` for a role and `{ok:true,referenceImage}` for the operator; `referenceImage` is `null` when absent or after removal:
 
 | Subject | Read / upload / remove |
 | --- | --- |

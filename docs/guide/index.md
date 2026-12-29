@@ -8,7 +8,7 @@
 
 Burrow Theater is a place for fictional conversations. Give a role a name and a SOUL, choose one of Burrow’s configured text models, and start talking. Bring several roles into the same conversation when one goblin is not enough.
 
-Theater keeps the familiar chat layout without bringing along agent tools, workspace context, tasks, Brains, handoffs, or subagents. Each role receives its SOUL, a fiction boundary, your Theater-specific operator profile, the cast’s names, and the conversation’s text. Optional Forge images can illustrate the scene, using independently saved role and player reference photos when present.
+Theater keeps the familiar chat layout without bringing along agent tools, workspace context, tasks, Brains, handoffs, or subagents. Each role receives its SOUL, a fiction boundary, your Theater-specific operator profile, the cast’s names, and the conversation’s text. Optional Forge images can illustrate the scene, using saved role and player reference photos when present.
 
 See [setup and release availability](installation.md#release-availability) for installation and daily-sync timing.
 

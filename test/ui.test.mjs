@@ -154,7 +154,7 @@ test('role and profile avatar editors preview, remove, save and retain failed dr
 });
 
 
-test('reference removal autosaves without replacing unsaved role or player fields and revokes previews',async()=>{
+test('reference removal stages without replacing unsaved fields; discard restores saved preview and save revokes it',async()=>{
  for(const section of ['roles','profile']){
  const root=new FakeNode('div'),calls=[],revoked=[];const oldCreate=URL.createObjectURL,oldRevoke=URL.revokeObjectURL;
  URL.createObjectURL=()=> 'blob:reference';URL.revokeObjectURL=url=>revoked.push(url);
@@ -163,15 +163,18 @@ test('reference removal autosaves without replacing unsaved role or player field
  const cleanup=mountSettings({section,primary:{replace:n=>root.replaceChildren(...n)},fetchContent:async()=>({ok:true,blob:async()=>new Blob(['photo'])}),api:async(path,init={})=>{if(path==='/bootstrap')return bootstrap;calls.push({path,init});return{ok:true,...(section==='roles'?{roleId:'house-goblin'}:{}),referenceImage:init.method==='DELETE'?null:image};}});
  await settle();await settle();const fields=descendants(root).filter(n=>n.tagName==='TEXTAREA'||n.attributes.get('name')==='name');fields[0].value='Unsaved name';fields[1].value='Unsaved fiction';
  const reference=descendants(root).find(n=>n.attributes.get('aria-label')==='Reference photo');descendants(reference).find(n=>n.tagName==='BUTTON'&&n.textContent==='Remove').onclick();await settle();
- assert.equal(fields[0].value,'Unsaved name');assert.equal(fields[1].value,'Unsaved fiction');assert.ok(descendants(root).includes(fields[0]));assert.equal(calls.at(-1).init.method,'DELETE');assert.deepEqual(revoked,['blob:reference']);cleanup();assert.equal(calls[0].init.signal.aborted,true);
+ assert.equal(fields[0].value,'Unsaved name');assert.equal(fields[1].value,'Unsaved fiction');assert.ok(descendants(root).includes(fields[0]));assert.equal(calls.length,1);assert.deepEqual(revoked,[]);
+ buttonNamed(root,'Discard').onclick();assert.ok(reference.querySelector('img'));assert.equal(calls.length,1);
+ buttonNamed(reference,'Remove').onclick();root.querySelector('form').onsubmit({preventDefault(){}});await settle();
+ assert.equal(calls.at(-1).init.method,'DELETE');assert.deepEqual(revoked,['blob:reference']);cleanup();assert.equal(calls[0].init.signal.aborted,true);
  }finally{URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke;}
  }
 });
-test('new roles require save and reference failures retry only inside photo control',async()=>{
+test('new roles allow staging and reference load failures retry only inside photo control',async()=>{
  const root=new FakeNode('div');let attempts=0;
  const cleanup=mountSettings({section:'roles',primary:{replace:n=>root.replaceChildren(...n)},api:async path=>{if(path==='/bootstrap')return bootstrap;attempts++;throw new Error('pending_image_work');}});await settle();
  const reference=descendants(root).find(n=>n.attributes.get('aria-label')==='Reference photo');assert.match(reference.textContent,/pending image work/);descendants(reference).find(n=>n.textContent==='Retry'&&n.tagName==='BUTTON').onclick();await settle();assert.equal(attempts,2);
- descendants(root).find(n=>n.textContent==='New role'&&n.tagName==='BUTTON').onclick();assert.match(root.textContent,/Save this role before/);assert.equal(descendants(root).find(n=>n.textContent==='Upload'&&n.tagName==='BUTTON').disabled,true);cleanup();
+ descendants(root).find(n=>n.textContent==='New role'&&n.tagName==='BUTTON').onclick();assert.equal(buttonNamed(root,'Upload').disabled,false);cleanup();
 });
 
 test('reference paste uploads original bytes, rejects invalid files, and retries preview without replaying PUT',async()=>{
@@ -184,6 +187,7 @@ test('reference paste uploads original bytes, rejects invalid files, and retries
  const paste=file=>reference.onpaste({clipboardData:{files:[file]},preventDefault(){}});
  paste({type:'image/gif',size:1});paste({type:'image/png',size:20*1024*1024+1});assert.equal(calls.length,1);
  paste({name:'portrait.png',type:'image/png',size:12,content:'data:image/png;base64,b3JpZ2luYWw='});await settle();
+ assert.equal(calls.length,1);root.querySelector('form').onsubmit({preventDefault(){}});await settle();
  assert.deepEqual(JSON.parse(calls[1].init.body),{fileName:'portrait.png',content:'data:image/png;base64,b3JpZ2luYWw='});assert.match(reference.textContent,/preview failed/);
  descendants(reference).find(n=>n.tagName==='BUTTON'&&n.textContent==='Retry').onclick();await settle();assert.equal(previews,2);assert.equal(calls.length,2);cleanup();
  }finally{globalThis.FileReader=oldReader;URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke;}
@@ -233,6 +237,7 @@ for (const section of ['roles', 'profile']) {
    const reference=editors[1],file={type:'image/png',size:8,name:'original.png',content:'data:image/png;base64,b3JpZw=='};
    let prevented=false;reference.onpaste({clipboardData:{items:[{type:file.type,getAsFile:()=>file}]},preventDefault(){prevented=true;}});
    await settle();assert.equal(prevented,true);
+   assert.equal(calls.length,1);root.querySelector('form').onsubmit({preventDefault(){}});await settle();
    assert.deepEqual(JSON.parse(calls.at(-1).init.body),{fileName:'original.png',content:file.content});
    cleanup();
   } finally {if(oldNavigator)Object.defineProperty(globalThis,'navigator',oldNavigator);else delete globalThis.navigator;globalThis.FileReader=oldReader;}
@@ -265,6 +270,7 @@ test('reference Paste reads Clipboard API original bytes and ignores a supersede
  const editor=descendants(root).find(n=>n.attributes.get('aria-label')==='Reference photo'),paste=descendants(editor).find(n=>n.tagName==='BUTTON'&&n.textContent==='Paste');
  const first=paste.onclick();await settle();await paste.onclick();await settle();
  releaseBlob(new Blob(['old-original'],{type:'image/png'}));await first;await settle();
+ assert.equal(calls.length,1);root.querySelector('form').onsubmit({preventDefault(){}});await settle();
  const puts=calls.filter(c=>c.init.method==='PUT');assert.equal(puts.length,1);
  assert.equal(JSON.parse(puts[0].init.body).content,'data:image/png;base64,bmV3LW9yaWdpbmFs');
  cleanup();
@@ -764,3 +770,58 @@ test('recovered dialogue is read only, lazy and separate from shared chat',async
  assert.deepEqual(reads,['/conversations/legacy/recovered-dialogue']);
  assert.doesNotMatch(JSON.stringify(chat.mounts[0].options),/literal/);
 });
+
+for (const section of ['roles', 'profile']) {
+  test(`${section}: form actions and shared navigation stage, discard and retry the same reference draft`, async () => {
+    const root = new FakeNode('div'), writes = [];
+    const previousReader = globalThis.FileReader;
+    let draft, reader, finish;
+    globalThis.FileReader = class { readAsDataURL(file) { reader = this; this.result = file.content; } };
+    const role = section === 'roles';
+    const image = { id: 'new', contentUrl: '/api/photo', mimeType: 'image/png' };
+    const receipt = referenceImage => ({ ok: true, ...(role ? { roleId: 'created' } : {}), referenceImage });
+    const cleanup = mountSettings({ section, primary: { replace: nodes => root.replaceChildren(...nodes) },
+      setDraft: value => { draft = value; },
+      api: async (path, init) => {
+        if (path === '/bootstrap') return { ...bootstrap, roles: [] };
+        if (init.method === 'GET') return receipt(null);
+        writes.push([init.method, path]);
+        if (path.endsWith('/reference-image')) return new Promise(resolve => { finish = resolve; });
+        const fields = JSON.parse(init.body);
+        return role ? { role: { ...fields, id: 'created' } } : { operatorProfile: fields };
+      } });
+    try {
+      await settle();
+      const action = label => buttonNamed(root, label);
+      const stage = () => {
+        const input = field(root, 'Choose reference photo');
+        input.files = [{ type: 'image/png', name: 'new.png', size: 1, content: 'data:image/png;base64,YQ==' }];
+        input.onchange();
+      };
+      const edit = (name, value) => {
+        const input = descendants(root).find(node => node.attributes.get('name') === name);
+        input.value = value; input.oninput();
+      };
+      assert.equal(action('Save changes').disabled, true); assert.equal(action('Discard').disabled, true);
+      stage(); assert.equal(draft.busy, true); assert.equal(draft.dirty, true);
+      assert.equal(await draft.save(), false); draft.discard(); reader.onload();
+      assert.equal(draft.dirty, false); assert.equal(draft.busy, false);
+      stage(); reader.onload(); assert.equal(draft.dirty, true); assert.equal(action('Discard').disabled, false);
+      action('Discard').onclick(); assert.equal(draft.dirty, false);
+      edit('name', 'Tess'); if (role) edit('soul', 'A storyteller.');
+      stage(); reader.onload(); assert.deepEqual(writes, []);
+      assert.equal(action('Save changes').disabled, false);
+      const saving = draft.save(); await settle();
+      assert.equal(draft.busy, true); assert.equal(action('Save changes').disabled, true); assert.equal(action('Discard').disabled, true);
+      assert.equal(await draft.save(), false); draft.discard();
+      finish(receipt(null)); assert.equal(await saving, false);
+      assert.equal(draft.dirty, true); assert.equal(draft.busy, false);
+      assert.match(root.textContent, /fields saved. Reference photo not saved/);
+      assert.ok(root.querySelector('.theater-reference-editor').querySelector('img'));
+      const retry = draft.save(); await settle(); finish(receipt(image)); assert.equal(await retry, true);
+      const photo = ['PUT', role ? '/roles/created/reference-image' : '/operator-profile/reference-image'];
+      assert.deepEqual(writes, [role ? ['POST', '/roles'] : ['PUT', '/operator-profile'], photo, photo]);
+      assert.equal(draft.dirty, false); assert.equal(action('Discard').disabled, true);
+    } finally { cleanup(); globalThis.FileReader = previousReader; }
+  });
+}
