@@ -232,7 +232,7 @@ function draftActions(discard, feedback, failed) {
 }
 
 function message(error) { const code = error instanceof Error ? error.message : ''; const known = { name_invalid: 'Enter a non-blank role name.', operator_name_invalid: 'Enter a non-blank preferred name.', role_in_use: 'This role still has conversations. Delete those conversations before deleting the role.', role_not_found: 'That role no longer exists.' }; return known[code] || (code ? code.replaceAll('_', ' ') : 'The role could not be saved.'); }
-function mountProfileSettings({ primary, overflow, api, fetchContent, setDraft }) {
+function mountProfileSettings({ sharedActions, primary, overflow, api, fetchContent, setDraft }) {
   let reference, avatarControl, actions;
   const controller = new AbortController(); let mounted = true; let profile = { name: '', profile: '', avatar: '' }; let busy = false; let loading = true; let feedback = ''; let failed = false;
   let baseline = { ...profile }, readDraft = () => ({ ...profile }), saveEditor = async () => false;
@@ -256,7 +256,7 @@ function mountProfileSettings({ primary, overflow, api, fetchContent, setDraft }
     reference ??= referenceEditor({ api: request, fetchContent, path: loading ? null : '/operator-profile/reference-image', changed: publishDraft });
     reference.lock(busy || loading);
     actions = draftActions(discard, feedback, failed);
-    const name = el('input', { id: 'theater-operator-name', name: 'name', type: 'text', required: '', autocomplete: 'nickname' }); name.value = profile.name; name.disabled = busy || loading; const context = el('textarea', { id: 'theater-operator-profile', name: 'profile', rows: '14', placeholder: '# About me\n\nContext Theater roles should know about me during fictional conversations.' }); context.value = profile.profile; context.disabled = busy || loading; const avatar = avatarControl = avatarEditor(profile.avatar, profile.name, busy || loading, publishDraft); const form = el('form', { className: 'theater-profile-form' }, el('div', { className: 'theater-portrait-row' }, avatar.root, reference.root), el('label', { className: 'field', htmlFor: name.id }, document.createTextNode('Preferred name'), name, el('small', { className: 'settings-help', text: 'Used for your attribution and in role prompts inside Theater only.' })), el('label', { className: 'field', htmlFor: context.id }, document.createTextNode('Profile and context'), context, el('small', { className: 'settings-help', text: 'Optional Markdown about your character, preferences, relationships, or scene context. This is separate from your normal Burrow identity and agent profiles.' })), el('div', { className: 'theater-role-actions' }, actions.notice, el('div', {}, actions.reset, actions.save))); readDraft = () => ({ name: name.value, profile: context.value, avatar: avatar.value() });
+    const name = el('input', { id: 'theater-operator-name', name: 'name', type: 'text', required: '', autocomplete: 'nickname' }); name.value = profile.name; name.disabled = busy || loading; const context = el('textarea', { id: 'theater-operator-profile', name: 'profile', rows: '14', placeholder: '# About me\n\nContext Theater roles should know about me during fictional conversations.' }); context.value = profile.profile; context.disabled = busy || loading; const avatar = avatarControl = avatarEditor(profile.avatar, profile.name, busy || loading, publishDraft); const form = el('form', { className: 'theater-profile-form' }, el('div', { className: 'theater-portrait-row' }, avatar.root, reference.root), el('label', { className: 'field', htmlFor: name.id }, document.createTextNode('Preferred name'), name, el('small', { className: 'settings-help', text: 'Used for your attribution and in role prompts inside Theater only.' })), el('label', { className: 'field', htmlFor: context.id }, document.createTextNode('Profile and context'), context, el('small', { className: 'settings-help', text: 'Optional Markdown about your character, preferences, relationships, or scene context. This is separate from your normal Burrow identity and agent profiles.' })), el('div', { className: 'theater-role-actions' }, actions.notice, el('div', {}, ...(sharedActions === true ? [] : [actions.reset, actions.save])))); readDraft = () => ({ name: name.value, profile: context.value, avatar: avatar.value() });
     name.oninput = context.oninput = publishDraft;
     saveEditor = async () => {
       if (!mounted || busy || loading || !reference.ready() || !avatar.ready() || !form.reportValidity()) return false;
@@ -285,14 +285,14 @@ function mountProfileSettings({ primary, overflow, api, fetchContent, setDraft }
       }
       return mounted && saved && !dirty();
     };
-    form.onsubmit = event => { event.preventDefault(); void saveEditor(); }; panel.replaceChildren(el('h2', { id: 'theater-profile-heading', text: 'Theater operator profile' }), el('p', { className: 'settings-description', text: 'Choose how Theater roles know and address you. This profile belongs only to Theater and does not change your normal Burrow identity.' }), form); publishDraft(); }
+    form.onsubmit = event => { event.preventDefault(); if (sharedActions !== true) void saveEditor(); }; panel.replaceChildren(el('h2', { id: 'theater-profile-heading', text: 'Theater operator profile' }), el('p', { className: 'settings-description', text: 'Choose how Theater roles know and address you. This profile belongs only to Theater and does not change your normal Burrow identity.' }), form); publishDraft(); }
   async function load() { render(); try { const result = await request('/bootstrap'); if (!mounted) return; if (!valid(result?.operatorProfile)) throw new Error('invalid_bootstrap_response'); profile = { ...result.operatorProfile }; baseline = { ...profile }; } catch (error) { if (!controller.signal.aborted) { feedback = message(error); failed = true; } } finally { loading = false; reference?.dispose(); reference = null; render(); } }
   void load(); return () => { mounted = false; reference?.dispose(); avatarControl?.dispose(); controller.abort(); if (typeof setDraft === 'function') setDraft(null); panel.remove(); style.remove(); };
 }
 
-export function mountSettings({ navigate, section, primary, overflow, api, fetchContent, setDraft }) {
+export function mountSettings({ sharedActions, navigate, section, primary, overflow, api, fetchContent, setDraft }) {
   let reference, avatarControl, actions;
-  if (section === 'profile') return mountProfileSettings({ primary, overflow, api, fetchContent, setDraft });
+  if (section === 'profile') return mountProfileSettings({ sharedActions, primary, overflow, api, fetchContent, setDraft });
   if (section !== 'roles') return;
   const controller = new AbortController(); let mounted = true; let roles = []; let selectedId = ''; let loading = true; let busy = false; let feedback = ''; let failed = false; let roleDraft = null; let forgeImages = { available: false, reason: 'Forge images are unavailable.' };
   const style = el('style', { text: styles }); const panel = el('section', { className: 'setting-section theater-role-settings', 'aria-labelledby': 'theater-roles-heading' }); const inventory = el('section', { className: 'settings-overflow-content memory-saved', 'aria-labelledby': 'theater-saved-roles-heading' });
@@ -392,7 +392,7 @@ export function mountSettings({ navigate, section, primary, overflow, api, fetch
       if (hasUnsavedRoleChanges() && !confirm('Discard unsaved role changes and start a new role?')) return;
       blank();
     };
-    const form = el('form', { className: 'theater-role-form' }, el('div', { className: 'theater-portrait-row' }, avatar.root, reference.root), el('label', { className: 'field', htmlFor: name.id }, document.createTextNode('Role name'), name), el('label', { className: 'field', htmlFor: soul.id }, document.createTextNode('SOUL'), soul, el('small', { className: 'settings-help', text: 'Use the same SOUL-style Markdown you use for a Burrow agent. Theater adds only the fictional boundary; it does not add tools or operational context.' })), el('label', { className: 'theater-forge-setting', htmlFor: forgeInput.id, title: forgeHelp }, forgeInput, el('span', {}, el('strong', { text: 'Allow Forge images' }), el('small', { id: 'theater-role-forge-help', text: forgeHelp }))), el('div', { className: 'theater-role-actions' }, actions.notice, el('div', {}, ...(overflow ? [] : [create]), actions.reset, actions.save)));
+    const form = el('form', { className: 'theater-role-form' }, el('div', { className: 'theater-portrait-row' }, avatar.root, reference.root), el('label', { className: 'field', htmlFor: name.id }, document.createTextNode('Role name'), name), el('label', { className: 'field', htmlFor: soul.id }, document.createTextNode('SOUL'), soul, el('small', { className: 'settings-help', text: 'Use the same SOUL-style Markdown you use for a Burrow agent. Theater adds only the fictional boundary; it does not add tools or operational context.' })), el('label', { className: 'theater-forge-setting', htmlFor: forgeInput.id, title: forgeHelp }, forgeInput, el('span', {}, el('strong', { text: 'Allow Forge images' }), el('small', { id: 'theater-role-forge-help', text: forgeHelp }))), el('div', { className: 'theater-role-actions' }, actions.notice, el('div', {}, ...(overflow ? [] : [create]), ...(sharedActions === true ? [] : [actions.reset, actions.save]))));
     captureRoleDraft = () => {
       if (!avatar.ready() || !reference.ready()) {
         return actions.invalid('Wait for the avatar image or reference photo to finish processing before deleting a role.');
@@ -407,7 +407,7 @@ export function mountSettings({ navigate, section, primary, overflow, api, fetch
       if (!name.value.trim() || !soul.value.trim()) return actions.invalid('Enter a non-blank role name and SOUL.');
       return hasUnsavedRoleChanges() ? save(readDraft()) : true;
     };
-    form.onsubmit = event => { event.preventDefault(); void saveEditor(); };
+    form.onsubmit = event => { event.preventDefault(); if (sharedActions !== true) void saveEditor(); };
     const heading = el('h2', { id: 'theater-roles-heading', tabindex: '-1', text: current ? `Edit ${current.name}` : 'New role' });
     panel.replaceChildren(heading, el('p', { className: 'settings-description', text: 'A Theater role is a name and a SOUL. Conversations use this identity without Burrow tools, workspace context, or operational instructions.' }), form);
     renderInventory(create);

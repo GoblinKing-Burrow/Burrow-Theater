@@ -772,7 +772,7 @@ test('recovered dialogue is read only, lazy and separate from shared chat',async
 });
 
 for (const section of ['roles', 'profile']) {
-  test(`${section}: form actions and shared navigation stage, discard and retry the same reference draft`, async () => {
+  for (const sharedActions of [false, true]) test(`${section} (sharedActions=${sharedActions}): form actions and shared navigation stage, discard and retry the same reference draft`, async () => {
     const root = new FakeNode('div'), writes = [];
     const previousReader = globalThis.FileReader;
     let draft, reader, finish;
@@ -780,7 +780,7 @@ for (const section of ['roles', 'profile']) {
     const role = section === 'roles';
     const image = { id: 'new', contentUrl: '/api/photo', mimeType: 'image/png' };
     const receipt = referenceImage => ({ ok: true, ...(role ? { roleId: 'created' } : {}), referenceImage });
-    const cleanup = mountSettings({ section, primary: { replace: nodes => root.replaceChildren(...nodes) },
+    const cleanup = mountSettings({ sharedActions, section, primary: { replace: nodes => root.replaceChildren(...nodes) },
       setDraft: value => { draft = value; },
       api: async (path, init) => {
         if (path === '/bootstrap') return { ...bootstrap, roles: [] };
@@ -793,6 +793,12 @@ for (const section of ['roles', 'profile']) {
     try {
       await settle();
       const action = label => buttonNamed(root, label);
+      const checkActions = disabled => {
+        for (const label of ['Save changes', 'Discard']) {
+          if (sharedActions) assert.ok(!action(label));
+          else assert.equal(action(label).disabled, disabled);
+        }
+      };
       const stage = () => {
         const input = field(root, 'Choose reference photo');
         input.files = [{ type: 'image/png', name: 'new.png', size: 1, content: 'data:image/png;base64,YQ==' }];
@@ -802,17 +808,17 @@ for (const section of ['roles', 'profile']) {
         const input = descendants(root).find(node => node.attributes.get('name') === name);
         input.value = value; input.oninput();
       };
-      assert.equal(action('Save changes').disabled, true); assert.equal(action('Discard').disabled, true);
+      checkActions(true);
       stage(); assert.equal(draft.busy, true); assert.equal(draft.dirty, true);
       assert.equal(await draft.save(), false); draft.discard(); reader.onload();
       assert.equal(draft.dirty, false); assert.equal(draft.busy, false);
-      stage(); reader.onload(); assert.equal(draft.dirty, true); assert.equal(action('Discard').disabled, false);
-      action('Discard').onclick(); assert.equal(draft.dirty, false);
+      stage(); reader.onload(); assert.equal(draft.dirty, true); checkActions(false);
+      if (sharedActions) draft.discard(); else action('Discard').onclick(); assert.equal(draft.dirty, false);
       edit('name', 'Tess'); if (role) edit('soul', 'A storyteller.');
       stage(); reader.onload(); assert.deepEqual(writes, []);
-      assert.equal(action('Save changes').disabled, false);
+      checkActions(false);
       const saving = draft.save(); await settle();
-      assert.equal(draft.busy, true); assert.equal(action('Save changes').disabled, true); assert.equal(action('Discard').disabled, true);
+      assert.equal(draft.busy, true); checkActions(true);
       assert.equal(await draft.save(), false); draft.discard();
       finish(receipt(null)); assert.equal(await saving, false);
       assert.equal(draft.dirty, true); assert.equal(draft.busy, false);
@@ -821,7 +827,7 @@ for (const section of ['roles', 'profile']) {
       const retry = draft.save(); await settle(); finish(receipt(image)); assert.equal(await retry, true);
       const photo = ['PUT', role ? '/roles/created/reference-image' : '/operator-profile/reference-image'];
       assert.deepEqual(writes, [role ? ['POST', '/roles'] : ['PUT', '/operator-profile'], photo, photo]);
-      assert.equal(draft.dirty, false); assert.equal(action('Discard').disabled, true);
+      assert.equal(draft.dirty, false); checkActions(true);
     } finally { cleanup(); globalThis.FileReader = previousReader; }
   });
 }
